@@ -1,0 +1,398 @@
+const STATUSES = new Set(['Not started', 'Attempted', 'Solved']);
+const SESSION_COOKIE = 'dsa_session';
+const OAUTH_COOKIE = 'dsa_oauth_state';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
+const RESET_TTL_MS = 1000 * 60 * 60;
+const PBKDF2_ITERATIONS = 100000;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY'
+};
+
+const json = (data, status = 200, extraHeaders = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { ...HEADERS, ...extraHeaders } });
+
+const error = (message, status, extraHeaders = {}) => json({ error: message }, status, extraHeaders);
+
+const textEnc = new TextEncoder();
+
+function toHex(bytes) {
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex) {
+  if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function randomToken(bytes = 32) {
+  const buf = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest('SHA-256', textEnc.encode(value));
+  return toHex(new Uint8Array(digest));
+}
+
+async function derivePbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey('raw', textEnc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256);
+  return new Uint8Array(bits);
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const derived = await derivePbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${toHex(salt)}$${toHex(derived)}`;
+}
+
+async function verifyPassword(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number(parts[1]);
+  const salt = fromHex(parts[2]);
+  const expected = fromHex(parts[3]);
+  if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 100000 || !salt || !expected) return false;
+  const actual = await derivePbkdf2(password, salt, iterations);
+  if (actual.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+  return diff === 0;
+}
+
+function parseCookies(request) {
+  const out = {};
+  const raw = request.headers.get('Cookie');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (name) {
+      try { out[name] = decodeURIComponent(val); } catch { out[name] = val; }
+    }
+  }
+  return out;
+}
+
+function makeCookie(name, value, url, maxAge) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`];
+  if (url.protocol === 'https:') parts.push('Secure');
+  return parts.join('; ');
+}
+
+function normalizeEmail(raw) {
+  if (typeof raw !== 'string') return null;
+  const email = raw.trim().toLowerCase();
+  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return null;
+  return email;
+}
+
+function validPassword(raw) {
+  return typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
+}
+
+async function readJson(request) {
+  try { return await request.json(); } catch { return null; }
+}
+
+function sameOriginCheck(request, url) {
+  if (request.method === 'GET' || request.method === 'HEAD') return true;
+  const origin = request.headers.get('Origin');
+  if (!origin) return true;
+  try { return new URL(origin).origin === url.origin; } catch { return false; }
+}
+
+function extractToken(request) {
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  if (bearer) return bearer;
+  return parseCookies(request)[SESSION_COOKIE] || null;
+}
+
+async function createSession(db, userId) {
+  const token = randomToken(32);
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  await db.prepare('INSERT INTO dsa_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+    .bind(tokenHash, userId, expiresAt)
+    .run();
+  return token;
+}
+
+async function authenticate(request, db) {
+  const token = extractToken(request);
+  if (!token) return { status: 'missing', user: null, token: null };
+  const tokenHash = await sha256Hex(token);
+  const now = new Date().toISOString();
+  const row = await db.prepare(
+    'SELECT u.id, u.email FROM dsa_sessions s JOIN dsa_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1'
+  ).bind(tokenHash, now).first();
+  if (!row) return { status: 'invalid', user: null, token };
+  return { status: 'ok', user: { id: row.id, email: row.email }, token };
+}
+
+async function handleGoogleStart(env, url) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return error('Google sign-in is not configured.', 503);
+  const state = randomToken(16);
+  const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  authUrl.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
+  authUrl.searchParams.set('redirect_uri', `${url.origin}/api/auth/google/callback`);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('scope', 'openid email profile');
+  authUrl.searchParams.set('state', state);
+  authUrl.searchParams.set('prompt', 'select_account');
+  return new Response(null, {
+    status: 302,
+    headers: { Location: authUrl.href, 'Set-Cookie': makeCookie(OAUTH_COOKIE, state, url, 600), 'Cache-Control': 'no-store' }
+  });
+}
+
+function oauthRedirectError(url, message) {
+  const dest = new URL('/', url.origin);
+  dest.searchParams.set('auth_error', message);
+  return new Response(null, {
+    status: 302,
+    headers: { Location: dest.href, 'Set-Cookie': makeCookie(OAUTH_COOKIE, '', url, 0), 'Cache-Control': 'no-store' }
+  });
+}
+
+async function handleGoogleCallback(request, env, url) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return error('Google sign-in is not configured.', 503);
+  const code = url.searchParams.get('code');
+  const state = url.searchParams.get('state');
+  const expectedState = parseCookies(request)[OAUTH_COOKIE];
+  if (!code || !state || !expectedState || state !== expectedState) {
+    return oauthRedirectError(url, 'Google sign-in could not be verified. Please try again.');
+  }
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: `${url.origin}/api/auth/google/callback`,
+      grant_type: 'authorization_code'
+    })
+  });
+  if (!tokenRes.ok) return oauthRedirectError(url, 'Google authentication failed.');
+  const tokens = await tokenRes.json();
+  const userRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokens.access_token}` }
+  });
+  if (!userRes.ok) return oauthRedirectError(url, 'Could not retrieve Google profile.');
+  const profile = await userRes.json();
+  const email = normalizeEmail(profile.email);
+  if (!profile.sub || !email || !profile.email_verified) {
+    return oauthRedirectError(url, 'Google account must have a verified email address.');
+  }
+
+  let user = await env.DB.prepare('SELECT id, email, google_sub FROM dsa_users WHERE google_sub = ? OR email = ? LIMIT 1')
+    .bind(profile.sub, email).first();
+  if (!user) {
+    const id = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO dsa_users (id, email, google_sub) VALUES (?, ?, ?)').bind(id, email, profile.sub).run();
+    user = { id, email };
+  } else if (!user.google_sub) {
+    await env.DB.prepare('UPDATE dsa_users SET google_sub = ? WHERE id = ?').bind(profile.sub, user.id).run();
+  }
+
+  const sessionToken = await createSession(env.DB, user.id);
+  const headers = new Headers({ Location: `${url.origin}/`, 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', makeCookie(OAUTH_COOKIE, '', url, 0));
+  headers.append('Set-Cookie', makeCookie(SESSION_COOKIE, sessionToken, url, SESSION_TTL_MS / 1000));
+  return new Response(null, { status: 302, headers });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (!env.DB) return error('Server setup incomplete. Configure the Cloudflare D1 binding (DB).', 503);
+    if (!sameOriginCheck(request, url)) return error('Cross-origin request blocked.', 403);
+
+    try {
+      if (path === '/api/config' && request.method === 'GET') {
+        return json({
+          googleEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+          resetEnabled: Boolean(env.RESEND_API_KEY && env.RESET_FROM_EMAIL)
+        });
+      }
+
+      if (path === '/api/auth/session' && request.method === 'GET') {
+        const auth = await authenticate(request, env.DB);
+        return json({ user: auth.user });
+      }
+
+      if (path === '/api/auth/signup' && request.method === 'POST') {
+        const b = await readJson(request);
+        const email = normalizeEmail(b?.email);
+        if (!email) return error('Enter a valid email address.', 400);
+        if (!validPassword(b?.password)) return error('Password must be 8 to 128 characters.', 400);
+        const existing = await env.DB.prepare('SELECT id FROM dsa_users WHERE email = ? LIMIT 1').bind(email).first();
+        if (existing) return error('An account with this email already exists.', 409);
+        const id = crypto.randomUUID();
+        const passwordHash = await hashPassword(b.password);
+        try {
+          await env.DB.prepare('INSERT INTO dsa_users (id, email, password_hash) VALUES (?, ?, ?)')
+            .bind(id, email, passwordHash).run();
+        } catch (err) {
+          if (String(err?.message).includes('UNIQUE')) return error('An account with this email already exists.', 409);
+          throw err;
+        }
+        const token = await createSession(env.DB, id);
+        return json({ user: { id, email } }, 201, { 'Set-Cookie': makeCookie(SESSION_COOKIE, token, url, SESSION_TTL_MS / 1000) });
+      }
+
+      if (path === '/api/auth/signin' && request.method === 'POST') {
+        const b = await readJson(request);
+        const email = normalizeEmail(b?.email);
+        if (!email || typeof b?.password !== 'string') return error('Invalid email or password.', 401);
+        const user = await env.DB.prepare('SELECT id, email, password_hash FROM dsa_users WHERE email = ? LIMIT 1')
+          .bind(email).first();
+        if (!user?.password_hash || !(await verifyPassword(b.password, user.password_hash))) {
+          return error('Invalid email or password.', 401);
+        }
+        const token = await createSession(env.DB, user.id);
+        return json({ user: { id: user.id, email: user.email } }, 200, {
+          'Set-Cookie': makeCookie(SESSION_COOKIE, token, url, SESSION_TTL_MS / 1000)
+        });
+      }
+
+      if (path === '/api/auth/signout' && request.method === 'POST') {
+        const token = extractToken(request);
+        if (token) {
+          await env.DB.prepare('DELETE FROM dsa_sessions WHERE token_hash = ?').bind(await sha256Hex(token)).run();
+        }
+        return json({ ok: true }, 200, { 'Set-Cookie': makeCookie(SESSION_COOKIE, '', url, 0) });
+      }
+
+      if (path === '/api/auth/google' && request.method === 'GET') return handleGoogleStart(env, url);
+      if (path === '/api/auth/google/callback' && request.method === 'GET') return handleGoogleCallback(request, env, url);
+
+      if (path === '/api/auth/reset' && request.method === 'POST') {
+        if (!env.RESEND_API_KEY || !env.RESET_FROM_EMAIL) return error('Password reset email is not configured.', 503);
+        const b = await readJson(request);
+        const email = normalizeEmail(b?.email);
+        if (!email) return error('Enter a valid email address.', 400);
+        const user = await env.DB.prepare('SELECT id, email FROM dsa_users WHERE email = ? LIMIT 1').bind(email).first();
+        if (user) {
+          const resetToken = randomToken(32);
+          const tokenHash = await sha256Hex(resetToken);
+          const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
+          await env.DB.prepare('INSERT INTO dsa_password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+            .bind(tokenHash, user.id, expiresAt).run();
+          const resetLink = `${url.origin}/?reset_token=${encodeURIComponent(resetToken)}`;
+          const mailRes = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              from: env.RESET_FROM_EMAIL,
+              to: [user.email],
+              subject: 'Reset your DSA Compass password',
+              text: `Use this link within 1 hour to set a new password:\n\n${resetLink}\n`
+            })
+          });
+          if (!mailRes.ok) return error('Could not send reset email. Try again.', 502);
+        }
+        return json({ ok: true });
+      }
+
+      if (path === '/api/auth/update-password' && request.method === 'POST') {
+        const b = await readJson(request);
+        if (!validPassword(b?.password)) return error('Password must be 8 to 128 characters.', 400);
+        let user = null;
+        if (typeof b?.token === 'string' && b.token) {
+          const tokenHash = await sha256Hex(b.token);
+          const now = new Date().toISOString();
+          const resetRow = await env.DB.prepare(
+            'SELECT u.id, u.email FROM dsa_password_resets r JOIN dsa_users u ON u.id = r.user_id WHERE r.token_hash = ? AND r.expires_at > ? LIMIT 1'
+          ).bind(tokenHash, now).first();
+          if (!resetRow) return error('Reset link is invalid or expired.', 401);
+          await env.DB.prepare('DELETE FROM dsa_password_resets WHERE token_hash = ?').bind(tokenHash).run();
+          user = resetRow;
+        } else {
+          const auth = await authenticate(request, env.DB);
+          if (!auth.user) return error('Sign in required.', 401);
+          user = auth.user;
+        }
+        const passwordHash = await hashPassword(b.password);
+        await env.DB.prepare('UPDATE dsa_users SET password_hash = ? WHERE id = ?').bind(passwordHash, user.id).run();
+        await env.DB.prepare('DELETE FROM dsa_sessions WHERE user_id = ?').bind(user.id).run();
+        const sessionToken = await createSession(env.DB, user.id);
+        return json({ user: { id: user.id, email: user.email } }, 200, {
+          'Set-Cookie': makeCookie(SESSION_COOKIE, sessionToken, url, SESSION_TTL_MS / 1000)
+        });
+      }
+
+      const auth = await authenticate(request, env.DB);
+      if (auth.status === 'missing') return error('Sign in required.', 401);
+      if (auth.status === 'invalid' || !auth.user) return error('Session expired or invalid.', 401);
+
+      if (path === '/api/catalog' && request.method === 'GET') {
+        const [cats, problems] = await Promise.all([
+          env.DB.prepare('SELECT id, name, prerequisites, problem_count FROM dsa_categories ORDER BY id ASC LIMIT 100').all(),
+          env.DB.prepare(
+            'SELECT id, sort_order, topic_order, category_id, pattern, title, level, track, platform, url, link_type, link_note FROM dsa_problems ORDER BY sort_order ASC LIMIT 1000'
+          ).all()
+        ]);
+        const categories = cats.results || [];
+        const rows = problems.results || [];
+        if (rows.length !== 566 || categories.length !== 31) {
+          return error('Sheet seed incomplete. Run sql/setup.sql against your D1 database.', 503);
+        }
+        return json({ categories, problems: rows });
+      }
+
+      if (path === '/api/progress' && request.method === 'GET') {
+        const res = await env.DB.prepare('SELECT problem_id, status, bookmarked FROM dsa_progress WHERE user_id = ? LIMIT 1000')
+          .bind(auth.user.id).all();
+        const rows = (res.results || []).map(r => ({
+          problem_id: r.problem_id,
+          status: r.status,
+          bookmarked: Boolean(r.bookmarked)
+        }));
+        return json(rows);
+      }
+
+      const match = path.match(/^\/api\/progress\/(DSA-\d{4})$/);
+      if (match && request.method === 'PUT') {
+        const b = await readJson(request);
+        if (!b || !STATUSES.has(b.status) || typeof b.bookmarked !== 'boolean') {
+          return error('Invalid progress values.', 400);
+        }
+        const problem = await env.DB.prepare('SELECT id FROM dsa_problems WHERE id = ? LIMIT 1').bind(match[1]).first();
+        if (!problem) return error('Problem not found.', 404);
+        const now = new Date().toISOString();
+        const saved = await env.DB.prepare(
+          `INSERT INTO dsa_progress (user_id, problem_id, status, bookmarked, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, problem_id) DO UPDATE SET
+             status = excluded.status,
+             bookmarked = excluded.bookmarked,
+             updated_at = excluded.updated_at
+           RETURNING problem_id, status, bookmarked`
+        ).bind(auth.user.id, match[1], b.status, b.bookmarked ? 1 : 0, now).first();
+        return json({
+          problem_id: saved.problem_id,
+          status: saved.status,
+          bookmarked: Boolean(saved.bookmarked)
+        });
+      }
+
+      return error('Not found.', 404);
+    } catch (e) {
+      console.error('API request failed', path, e?.message || e);
+      return error('Server unavailable. Try again.', 502);
+    }
+  }
+};

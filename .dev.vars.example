@@ -1,0 +1,7 @@
+# Optional: enable "Continue with Google" OAuth
+# GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
+# GOOGLE_CLIENT_SECRET=your-google-client-secret
+
+# Optional: enable "Forgot password" email reset via Resend
+# RESEND_API_KEY=re_xxxxxxxxx
+# RESET_FROM_EMAIL=DSA Compass <no-reply@yourdomain.com>
