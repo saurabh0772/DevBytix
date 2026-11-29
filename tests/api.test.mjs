@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import worker from '../src/worker.mjs';
 
 const data = JSON.parse(fs.readFileSync(new URL('../data/master-sheet.json', import.meta.url), 'utf8'));
+const infosysData = JSON.parse(fs.readFileSync(new URL('../data/infosys-sheet.json', import.meta.url), 'utf8'));
 const setupSql = fs.readFileSync(new URL('../sql/setup.sql', import.meta.url), 'utf8');
 
 function createD1Adapter(seed = true) {
@@ -182,4 +183,92 @@ test('Google OAuth start and callback creates session in D1', async t => {
 
   const sess = await worker.fetch(req('auth/session', 'GET', undefined, sessionCookie), env);
   assert.equal((await sess.json()).user.email, 'guser@example.com');
+});
+
+test('infosys dataset integrity: 179 unique IDs (90 Core, 89 Stretch), links & guides', () => {
+  assert.equal(infosysData.problems.length, 179);
+  assert.equal(infosysData.categories.length, 9);
+  assert.equal(new Set(infosysData.problems.map(p => p.id)).size, 179);
+  assert.equal(infosysData.problems.filter(p => p.section === 'Core').length, 90);
+  assert.equal(infosysData.problems.filter(p => p.section === 'Stretch').length, 89);
+  assert.equal(infosysData.problems.filter(p => p.exerciseType === 'Guide + tasks').length, 6);
+  for (const p of infosysData.problems) {
+    assert.equal(new URL(p.url).protocol, 'https:');
+    assert.ok(Array.isArray(p.links) && p.links.length >= 1);
+    for (const l of p.links) assert.equal(new URL(l.url).protocol, 'https:');
+  }
+});
+
+test('Company Wise Preparation APIs, revision marking, isolation, and idempotent SQL re-run', async () => {
+  const db = createD1Adapter();
+  const env = { DB: db };
+
+  const u1 = await worker.fetch(req('auth/signup', 'POST', { email: 'c1@example.com', password: 'password123' }), env);
+  const c1 = cookieFrom(u1);
+  const u2 = await worker.fetch(req('auth/signup', 'POST', { email: 'c2@example.com', password: 'password123' }), env);
+  const c2 = cookieFrom(u2);
+
+  // Save master-sheet progress first to verify it is preserved
+  const masterSave = await worker.fetch(
+    req('progress/DSA-0001', 'PUT', { status: 'Solved', bookmarked: true }, c1),
+    env
+  );
+  assert.equal(masterSave.status, 200);
+
+  // List companies
+  const listRes = await worker.fetch(req('companies', 'GET', undefined, c1), env);
+  assert.equal(listRes.status, 200);
+  const listBody = await listRes.json();
+  assert.equal(listBody.companies.length, 1);
+  assert.equal(listBody.companies[0].slug, 'infosys');
+  assert.equal(listBody.companies[0].total_count, 179);
+  assert.equal(listBody.companies[0].core_count, 90);
+  assert.equal(listBody.companies[0].stretch_count, 89);
+
+  // Unknown company returns 404
+  assert.equal((await worker.fetch(req('companies/unknown-co', 'GET', undefined, c1), env)).status, 404);
+
+  // Fetch Infosys sheet
+  const infoRes = await worker.fetch(req('companies/infosys', 'GET', undefined, c1), env);
+  assert.equal(infoRes.status, 200);
+  const infoBody = await infoRes.json();
+  assert.equal(infoBody.categories.length, 9);
+  assert.equal(infoBody.problems.length, 179);
+  assert.ok(Array.isArray(infoBody.problems[0].links) && infoBody.problems[0].links.length >= 1);
+  assert.equal(infoBody.problems[0].time_limit_minutes, 20);
+
+  // Validation and 404
+  assert.equal((await worker.fetch(req('company-progress/INFOSYS-0001', 'PUT', { status: 'bad', bookmarked: false, revision: false }, c1), env)).status, 400);
+  assert.equal((await worker.fetch(req('company-progress/INFOSYS-9999', 'PUT', { status: 'Solved', bookmarked: false, revision: false }, c1), env)).status, 404);
+
+  // Save company progress with revision marking
+  const cpRes = await worker.fetch(
+    req('company-progress/INFOSYS-0001', 'PUT', { status: 'Solved', bookmarked: true, revision: true }, c1),
+    env
+  );
+  assert.equal(cpRes.status, 200);
+  assert.deepEqual(await cpRes.json(), {
+    problem_id: 'INFOSYS-0001',
+    status: 'Solved',
+    bookmarked: true,
+    revision: true
+  });
+
+  // Verify summary stats update for user 1, and user 2 stays isolated
+  const listAfter = await (await worker.fetch(req('companies', 'GET', undefined, c1), env)).json();
+  assert.equal(listAfter.companies[0].stats.solved, 1);
+  assert.equal(listAfter.companies[0].stats.coreSolved, 1);
+  assert.equal(listAfter.companies[0].stats.revision, 1);
+
+  const u2Comp = await (await worker.fetch(req('company-progress', 'GET', undefined, c2), env)).json();
+  assert.deepEqual(u2Comp, []);
+
+  // Re-run setupSql to confirm idempotency & preservation of both master and company progress
+  db.sqlite.exec(setupSql);
+  const masterAfter = await (await worker.fetch(req('progress', 'GET', undefined, c1), env)).json();
+  assert.deepEqual(masterAfter, [{ problem_id: 'DSA-0001', status: 'Solved', bookmarked: true }]);
+  const compAfter = await (await worker.fetch(req('company-progress', 'GET', undefined, c1), env)).json();
+  assert.equal(compAfter.length, 1);
+  assert.equal(compAfter[0].problem_id, 'INFOSYS-0001');
+  assert.equal(compAfter[0].revision, true);
 });

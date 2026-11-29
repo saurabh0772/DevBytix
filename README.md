@@ -63,19 +63,21 @@ Wrangler will deploy both the static frontend and `public/_worker.js` with the `
 
 ## Features / usage
 - Email/password sign up, sign in, sign out (plus optional Google OAuth & password reset).
-- Home → DSA Mastery 566 → 31 expandable topic groups.
-- Filter by topic, difficulty (Foundation, Easy, Intermediate, Advanced, Expert), status, search title/pattern/platform. Default question order groups by difficulty; Learning order preserves the source sheet's exact sequence.
-- Click title or ↗ to open the source question in a new tab. Platform logo is bundled where Simple Icons offers one; otherwise the app uses the domain favicon with text fallback.
-- Mark Not started / Attempted / Solved and bookmark questions. Saved problems and per-topic progress sync to Cloudflare D1 across devices with the same account. Dark theme preference stored locally.
-- Original sheet URLs and link notes are preserved: some are practice variants or explanations, not exact judge problems. Difficulty is curated and not the judge's official rating. The existing links have not all been revalidated live.
+- Home → DSA Mastery 566 → 31 expandable topic groups & nested patterns.
+- **Company Wise Preparation**: Dedicated company-specific tracks (starting with **Infosys SP/DSE** — 179 problems split into **Core (90)** and **Stretch (89)**) with topic/subtopic grouping, multiple platform links, estimated solving time, guide vs coding problem distinction, revision marking, and separate Core/Stretch/Overall progress bars.
+- Add more companies by placing a JSON sheet in `data/` and adding it to `COMPANY_FILES` in `scripts/generate-sql.mjs`, then running `node scripts/generate-sql.mjs` and `npm run db:init:remote`.
+- Filter by topic, difficulty, platform, status, search title/pattern/platform/objective.
+- Mark Not started / Attempted / Solved, mark for revision, and bookmark questions. Progress syncs to Cloudflare D1 across devices. Dark theme preference stored locally.
 
 ## Project layout
 ```
-public/                 frontend assets
-src/worker.mjs          Cloudflare Worker API + D1 auth/storage
-scripts/build.mjs       builds platform logos
-sql/setup.sql           Cloudflare D1 (SQLite) schema + seed
-data/master-sheet.json  original dataset
-tests/api.test.mjs      Node + SQLite API/dataset tests
-wrangler.jsonc          Cloudflare Worker + D1 config
+public/                   frontend assets (Cloudflare Pages)
+src/worker.mjs            Pages Worker API + D1 auth/storage
+scripts/build.mjs         builds platform logos + public/_worker.js
+scripts/generate-sql.mjs  generates idempotent sql/setup.sql from data/*.json
+sql/setup.sql             Cloudflare D1 (SQLite) schema + seed
+data/master-sheet.json    master 566-problem dataset
+data/infosys-sheet.json   Infosys Core & Stretch dataset
+tests/api.test.mjs        Node + SQLite API/dataset tests
+wrangler.jsonc            Cloudflare Pages + D1 config
 ```

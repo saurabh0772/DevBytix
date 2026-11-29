@@ -9,6 +9,8 @@ for (const [name, key] of Object.entries({
   cses: 'siCses',
   code360: 'siNaukri',
   library: 'siLibrarychecker',
+  codeforces: 'siCodeforces',
+  hackerrank: 'siHackerrank',
   google: 'siGoogle'
 })) {
   const icon = icons[key];

@@ -394,6 +394,162 @@ export default {
         });
       }
 
+      if (path === '/api/companies' && request.method === 'GET') {
+        const [compRes, secRes, statRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT slug, name, sheet_id, sheet_name, description, level_definition, link_verification,
+                    total_count, core_count, stretch_count, coding_count, guide_count, sort_order
+             FROM dsa_companies ORDER BY sort_order ASC LIMIT 100`
+          ).all(),
+          env.DB.prepare(
+            `SELECT company_slug, id, name, sort_order, problem_count, track, description
+             FROM dsa_company_sections ORDER BY sort_order ASC LIMIT 200`
+          ).all(),
+          env.DB.prepare(
+            `SELECT p.company_slug,
+                    COUNT(CASE WHEN pr.status = 'Solved' THEN 1 END) AS solved_count,
+                    COUNT(CASE WHEN pr.status = 'Attempted' THEN 1 END) AS attempted_count,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.section = 'Core' THEN 1 END) AS core_solved,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.section = 'Stretch' THEN 1 END) AS stretch_solved,
+                    COUNT(CASE WHEN pr.bookmarked = 1 THEN 1 END) AS bookmarked_count,
+                    COUNT(CASE WHEN pr.revision = 1 THEN 1 END) AS revision_count
+             FROM dsa_company_progress pr
+             JOIN dsa_company_problems p ON p.id = pr.problem_id
+             WHERE pr.user_id = ?
+             GROUP BY p.company_slug`
+          ).bind(auth.user.id).all()
+        ]);
+        const sectionsBySlug = new Map();
+        for (const s of secRes.results || []) {
+          if (!sectionsBySlug.has(s.company_slug)) sectionsBySlug.set(s.company_slug, []);
+          sectionsBySlug.get(s.company_slug).push(s);
+        }
+        const statsBySlug = new Map((statRes.results || []).map(r => [r.company_slug, r]));
+        const companies = (compRes.results || []).map(c => {
+          const st = statsBySlug.get(c.slug) || {};
+          return {
+            ...c,
+            sections: sectionsBySlug.get(c.slug) || [],
+            stats: {
+              solved: Number(st.solved_count || 0),
+              attempted: Number(st.attempted_count || 0),
+              coreSolved: Number(st.core_solved || 0),
+              stretchSolved: Number(st.stretch_solved || 0),
+              bookmarked: Number(st.bookmarked_count || 0),
+              revision: Number(st.revision_count || 0)
+            }
+          };
+        });
+        return json({ companies });
+      }
+
+      const compMatch = path.match(/^\/api\/companies\/([a-z0-9-]+)$/);
+      if (compMatch && request.method === 'GET') {
+        const slug = compMatch[1];
+        const comp = await env.DB.prepare(
+          `SELECT slug, name, sheet_id, sheet_name, description, level_definition, link_verification,
+                  total_count, core_count, stretch_count, coding_count, guide_count, oa_references_json
+           FROM dsa_companies WHERE slug = ? LIMIT 1`
+        ).bind(slug).first();
+        if (!comp) return error('Company sheet not found.', 404);
+        const [secRes, catRes, probRes, progRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT id, name, sort_order, problem_count, track, description
+             FROM dsa_company_sections WHERE company_slug = ? ORDER BY sort_order ASC`
+          ).bind(slug).all(),
+          env.DB.prepare(
+            `SELECT id, name, prerequisites, problem_count, core_count, stretch_count
+             FROM dsa_company_categories WHERE company_slug = ? ORDER BY id ASC`
+          ).bind(slug).all(),
+          env.DB.prepare(
+            `SELECT id, company_slug, sheet_id, sort_order, topic_order, section, section_order,
+                    category_id, pattern, title, level, difficulty, track, platform, url, fallback_url,
+                    links_json, link_type, link_note, learning_objective, time_limit_minutes,
+                    study_day, scheduled_date, exercise_type
+             FROM dsa_company_problems WHERE company_slug = ? ORDER BY sort_order ASC LIMIT 2000`
+          ).bind(slug).all(),
+          env.DB.prepare(
+            `SELECT pr.problem_id, pr.status, pr.bookmarked, pr.revision
+             FROM dsa_company_progress pr
+             JOIN dsa_company_problems p ON p.id = pr.problem_id
+             WHERE pr.user_id = ? AND p.company_slug = ? LIMIT 2000`
+          ).bind(auth.user.id, slug).all()
+        ]);
+        const safeJson = (raw, fallback) => {
+          try { return JSON.parse(raw); } catch { return fallback; }
+        };
+        const { oa_references_json, ...compRest } = comp;
+        const company = { ...compRest, oa_references: safeJson(oa_references_json, []) };
+        const problems = (probRes.results || []).map(({ links_json, ...p }) => ({
+          ...p,
+          links: safeJson(links_json, [])
+        }));
+        const progress = (progRes.results || []).map(r => ({
+          problem_id: r.problem_id,
+          status: r.status,
+          bookmarked: Boolean(r.bookmarked),
+          revision: Boolean(r.revision)
+        }));
+        return json({
+          company,
+          sections: secRes.results || [],
+          categories: catRes.results || [],
+          problems,
+          progress
+        });
+      }
+
+      if (path === '/api/company-progress' && request.method === 'GET') {
+        const res = await env.DB.prepare(
+          `SELECT pr.problem_id, pr.status, pr.bookmarked, pr.revision,
+                  p.company_slug, c.name AS company_name, p.section, p.category_id,
+                  cat.name AS category_name, p.pattern, p.title, p.level, p.difficulty,
+                  p.platform, p.url, p.links_json, p.link_type, p.link_note,
+                  p.learning_objective, p.time_limit_minutes, p.exercise_type
+           FROM dsa_company_progress pr
+           JOIN dsa_company_problems p ON p.id = pr.problem_id
+           JOIN dsa_companies c ON c.slug = p.company_slug
+           JOIN dsa_company_categories cat ON cat.company_slug = p.company_slug AND cat.id = p.category_id
+           WHERE pr.user_id = ? AND (pr.bookmarked = 1 OR pr.revision = 1 OR pr.status != 'Not started')
+           ORDER BY p.company_slug ASC, p.sort_order ASC LIMIT 2000`
+        ).bind(auth.user.id).all();
+        const rows = (res.results || []).map(({ links_json, bookmarked, revision, ...r }) => {
+          let links = [];
+          try { links = JSON.parse(links_json); } catch {}
+          return { ...r, links, bookmarked: Boolean(bookmarked), revision: Boolean(revision) };
+        });
+        return json(rows);
+      }
+
+      const compProgMatch = path.match(/^\/api\/company-progress\/([A-Z0-9]+-\d+)$/);
+      if (compProgMatch && request.method === 'PUT') {
+        const b = await readJson(request);
+        const rev = b?.revision === undefined ? false : b.revision;
+        if (!b || !STATUSES.has(b.status) || typeof b.bookmarked !== 'boolean' || typeof rev !== 'boolean') {
+          return error('Invalid progress values.', 400);
+        }
+        const problem = await env.DB.prepare('SELECT id FROM dsa_company_problems WHERE id = ? LIMIT 1')
+          .bind(compProgMatch[1]).first();
+        if (!problem) return error('Problem not found.', 404);
+        const now = new Date().toISOString();
+        const saved = await env.DB.prepare(
+          `INSERT INTO dsa_company_progress (user_id, problem_id, status, bookmarked, revision, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, problem_id) DO UPDATE SET
+             status = excluded.status,
+             bookmarked = excluded.bookmarked,
+             revision = excluded.revision,
+             updated_at = excluded.updated_at
+           RETURNING problem_id, status, bookmarked, revision`
+        ).bind(auth.user.id, compProgMatch[1], b.status, b.bookmarked ? 1 : 0, rev ? 1 : 0, now).first();
+        return json({
+          problem_id: saved.problem_id,
+          status: saved.status,
+          bookmarked: Boolean(saved.bookmarked),
+          revision: Boolean(saved.revision)
+        });
+      }
+
       return error('Not found.', 404);
     } catch (e) {
       console.error('API request failed', path, e?.message || e);

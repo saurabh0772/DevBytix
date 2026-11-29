@@ -407,6 +407,114 @@ input:focus, select:focus { border-color: var(--border-strong); }
 
 .empty { padding: 36px; text-align: center; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); font-size: 13.5px; }
 .note { font-size: 11.5px; color: var(--dim); margin: 16px 2px 0; line-height: 1.6; }
+
+/* Company Wise Preparation */
+.comp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.comp-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px;
+  display: flex; flex-direction: column; gap: 14px; transition: border-color 0.15s, background 0.15s;
+}
+.comp-card:hover { border-color: var(--border-strong); background: var(--panel-hover); }
+.comp-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.comp-badge {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700;
+  color: var(--accent); background: var(--accent-soft); padding: 4px 10px; border-radius: 99px;
+}
+.comp-card h3 { font-size: 18px; margin: 4px 0 4px; }
+.comp-card p { font-size: 12.5px; line-height: 1.5; }
+.comp-meta-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.meta-chip {
+  font-size: 11px; font-weight: 600; color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px;
+}
+.comp-prog-block { display: grid; gap: 6px; }
+.comp-prog-label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.comp-prog-label strong { color: var(--text); font-weight: 600; }
+
+.comp-back {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600;
+  color: var(--muted); background: none; border: 0; padding: 0; margin-bottom: 10px;
+}
+.comp-back:hover { color: var(--accent); }
+
+.comp-progress-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 18px; }
+.comp-prog-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.comp-prog-card .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.comp-prog-card small { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.comp-prog-card strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.comp-prog-card .meter { margin: 9px 0 4px; }
+.comp-prog-card .sub { font-size: 11px; color: var(--dim); }
+
+.sec-tabs {
+  display: inline-flex; gap: 4px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 4px; margin-bottom: 14px; flex-wrap: wrap;
+}
+.sec-tab {
+  border: 0; background: transparent; color: var(--muted); padding: 8px 14px; border-radius: 7px;
+  font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px;
+  transition: background 0.15s, color 0.15s;
+}
+.sec-tab:hover { color: var(--text); }
+.sec-tab.active { background: var(--panel-2); color: var(--text); }
+.sec-tab .cnt {
+  font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.sec-tab.active .cnt { background: var(--accent-soft); color: var(--accent); }
+
+.prob-col { min-width: 0; display: grid; gap: 4px; }
+.prob-sub { font-size: 11.5px; color: var(--dim); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tag-guide {
+  font-size: 10.5px; font-weight: 650; border-radius: 5px; padding: 2px 7px; white-space: nowrap;
+  background: rgba(168, 85, 247, 0.14); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.28);
+}
+.tag-stretch {
+  font-size: 10.5px; font-weight: 600; border-radius: 5px; padding: 2px 7px; white-space: nowrap;
+  background: rgba(56, 189, 248, 0.12); color: #38bdf8;
+}
+.tag-time {
+  font-size: 10.5px; font-weight: 600; border-radius: 5px; padding: 2px 7px; white-space: nowrap;
+  background: var(--bg); color: var(--muted); border: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+[data-theme="light"] .tag-guide { color: #7e22ce; background: #f3e8ff; border-color: #d8b4fe; }
+[data-theme="light"] .tag-stretch { color: #0369a1; background: #e0f2fe; }
+
+.plat-links { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.plat-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+  font-size: 11px; font-weight: 600; white-space: nowrap; transition: border-color 0.15s, color 0.15s;
+}
+.plat-pill.primary-link { border-color: var(--border-strong); color: var(--text); }
+.plat-pill:hover { border-color: var(--accent); color: var(--text); }
+.plat-pill img { width: 13px; height: 13px; object-fit: contain; }
+.plat-pill .abbr { font-size: 9.5px; font-weight: 700; color: var(--dim); }
+
+.act-btn.rev-on { color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+
+.oa-details {
+  margin-top: 18px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; padding: 14px 18px;
+}
+.oa-details summary { cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.oa-list { margin-top: 12px; display: grid; gap: 8px; }
+.oa-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 12px; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; font-size: 12.5px; flex-wrap: wrap;
+}
+.oa-item small { color: var(--dim); display: block; margin-top: 2px; font-size: 11px; }
+
+@media (max-width: 900px) {
+  .comp-progress-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .plat-links { justify-content: flex-start; grid-column: 2; }
+  .problem.is-company { grid-template-columns: 20px minmax(0, 1fr) auto auto; }
+  .problem.is-company .status { grid-column: 2; justify-self: start; }
+  .problem.is-company .act-btn[data-comp-rev] { grid-column: 3; grid-row: 1; }
+  .problem.is-company .act-btn[data-comp-star] { grid-column: 4; grid-row: 1; }
+}
 footer { font-size: 11px; color: var(--dim); padding: 18px 28px; border-top: 1px solid var(--border); }
 #toast { position: fixed; bottom: 20px; right: 20px; z-index: 100; background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 9px; padding: 10px 15px; font-size: 13px; max-width: calc(100vw - 40px); }
 #toast:empty { display: none; }
