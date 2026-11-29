@@ -25,17 +25,24 @@ function show(which){for(const x of ['loading','auth','workspace'])$(x).hidden=x
 
 function authMode(m){
   mode=m;const reset=m==='reset',update=m==='update',signup=m==='signup';
+  $('auth-tabs').hidden=reset||update;
+  document.querySelectorAll('[data-auth-tab]').forEach(t=>{
+    const active=t.dataset.authTab===(signup?'signup':'signin');
+    t.classList.toggle('active',active);
+    t.setAttribute('aria-selected',String(active));
+  });
   $('auth-title').textContent=reset?'Reset your password':update?'Choose a new password':signup?'Create your account':'Welcome back';
-  $('auth-subtitle').textContent=reset?'We will email you a password reset link.':update?'Choose a strong password for your account.':signup?'Start your structured DSA journey.':'Sign in to continue your DSA journey.';
+  $('auth-subtitle').textContent=reset?'We will email you a password reset link.':update?'Choose a strong password for your DevBytix account.':signup?'Start tracking your 566-problem DSA roadmap.':'Sign in to your DevBytix account to continue.';
   $('auth-submit').textContent=reset?'Send reset link':update?'Update password':signup?'Create account':'Sign in';
   $('email').closest('label').hidden=update;$('email').required=!update;
   $('password-label').hidden=reset;$('password').required=!reset;
   $('password').autocomplete=signup||update?'new-password':'current-password';
-  $('google').hidden=!cfg.googleEnabled||reset||update;
-  document.querySelector('.or').hidden=!cfg.googleEnabled||reset||update;
+  $('google').hidden=reset||update;
+  document.querySelector('.or').hidden=reset||update;
   $('forgot').hidden=!cfg.resetEnabled||m!=='signin';
-  $('switch-copy').textContent=signup||reset||update?'Already have an account?':'New here?';
-  $('switch').textContent=signup||reset||update?'Sign in':'Create an account';
+  $('auth-switch-row').hidden=!reset&&!update;
+  $('switch-copy').textContent=reset||update?'Remembered your password?':'New to DevBytix?';
+  $('switch').textContent=reset||update?'Back to sign in':'Create an account';
   $('auth-message').textContent='';
 }
 
@@ -89,9 +96,24 @@ async function init(){
 }
 
 $('retry').onclick=()=>{if(cfgLoaded)load(currentUser);else init()};
+document.querySelectorAll('[data-auth-tab]').forEach(t=>t.onclick=()=>{if(recovery){recovery=false;resetToken=null}authMode(t.dataset.authTab)});
 $('switch').onclick=()=>{if(recovery){recovery=false;resetToken=null}authMode(mode==='signin'?'signup':'signin')};
 $('forgot').onclick=()=>authMode('reset');
-$('google').onclick=()=>{$('google').disabled=true;location.href='/api/auth/google'};
+$('toggle-pass').onclick=()=>{
+  const inp=$('password');
+  const showPass=inp.type==='password';
+  inp.type=showPass?'text':'password';
+  $('toggle-pass').setAttribute('aria-label',showPass?'Hide password':'Show password');
+  $('toggle-pass').title=showPass?'Hide password':'Show password';
+};
+$('google').onclick=()=>{
+  if(!cfg.googleEnabled){
+    $('auth-message').textContent='Google sign-in is ready once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are added in Cloudflare Pages settings.';
+    return;
+  }
+  $('google').disabled=true;
+  location.href='/api/auth/google';
+};
 $('auth-form').onsubmit=async e=>{
   e.preventDefault();
   const email=$('email').value.trim(),password=$('password').value,button=$('auth-submit');
@@ -195,7 +217,7 @@ function home(){
   topActions();
   const first=problems.find(p=>getProgress(p.id).status!=='Solved');
   const top=categories.slice(0,3);
-  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">YOUR PERSONAL ROADMAP</div><h1>Welcome to DSA Compass.</h1><p>Build a solid foundation. Master one pattern at a time.</p></div></div>${stats()}<h2 class="section-title">Choose your sheet</h2><section class="hero"><div><span class="hero-badge">COMPLETE LEARNING PATH · 566 PROBLEMS</span><h2>DSA Mastery 566</h2><p>From programming foundations to expert-level algorithms. Organized into 31 topics and structured patterns with progress synced to Cloudflare D1.</p><button class="primary" id="open-sheet">Explore master sheet →</button></div><div class="hero-art" aria-hidden="true">&lt;/&gt;</div></section>${first?`<h2 class="section-title">Pick up where you left off</h2><button class="quick" id="continue"><strong>${esc(first.title)} →</strong><small>${esc(categories.find(c=>c.id===first.category_id)?.name)} · ${esc(first.pattern)}</small></button>`:''}<h2 class="section-title">Start with the fundamentals</h2><div class="quick-grid">${top.map(c=>`<button class="quick" data-start="${c.id}"><strong>${esc(c.name)} →</strong><small>${c.problem_count} problems</small></button>`).join('')}</div>`;
+  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">YOUR PERSONAL ROADMAP</div><h1>Welcome to DevBytix.</h1><p>Build a solid foundation. Master one pattern at a time.</p></div></div>${stats()}<h2 class="section-title">Choose your sheet</h2><section class="hero"><div><span class="hero-badge">COMPLETE LEARNING PATH · 566 PROBLEMS</span><h2>DSA Mastery 566</h2><p>From programming foundations to expert-level algorithms. Organized into 31 topics and structured patterns with progress synced to Cloudflare D1.</p><button class="primary" id="open-sheet">Explore master sheet →</button></div><div class="hero-art" aria-hidden="true">&lt;/&gt;</div></section>${first?`<h2 class="section-title">Pick up where you left off</h2><button class="quick" id="continue"><strong>${esc(first.title)} →</strong><small>${esc(categories.find(c=>c.id===first.category_id)?.name)} · ${esc(first.pattern)}</small></button>`:''}<h2 class="section-title">Start with the fundamentals</h2><div class="quick-grid">${top.map(c=>`<button class="quick" data-start="${c.id}"><strong>${esc(c.name)} →</strong><small>${c.problem_count} problems</small></button>`).join('')}</div>`;
   $('open-sheet').onclick=()=>{filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'};expanded.clear();expandedPatterns.clear();navigate('sheet')};
   if(first)$('continue').onclick=()=>openTopic(first.category_id,first.id,first.pattern);
   document.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>openTopic(Number(b.dataset.start)));

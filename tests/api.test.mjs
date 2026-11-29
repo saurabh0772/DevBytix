@@ -142,3 +142,44 @@ test('D1 catalog, progress validation, and per-user isolation', async () => {
   const bobProgress = await (await worker.fetch(req('progress', 'GET', undefined, c2), env)).json();
   assert.deepEqual(bobProgress, []);
 });
+
+test('Google OAuth start and callback creates session in D1', async t => {
+  const originalFetch = global.fetch;
+  t.after(() => { global.fetch = originalFetch; });
+  const env = { DB: createD1Adapter(), GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsec' };
+
+  const cfg = await worker.fetch(req('config'), env);
+  assert.equal((await cfg.json()).googleEnabled, true);
+
+  const start = await worker.fetch(req('auth/google'), env);
+  assert.equal(start.status, 302);
+  const authLocation = new URL(start.headers.get('Location'));
+  assert.equal(authLocation.origin, 'https://accounts.google.com');
+  const state = authLocation.searchParams.get('state');
+  const stateCookie = cookieFrom(start);
+  assert.ok(state && stateCookie?.startsWith('dsa_oauth_state='));
+
+  global.fetch = async url => {
+    if (String(url).startsWith('https://oauth2.googleapis.com/token')) {
+      return Response.json({ access_token: 'g-access-token' });
+    }
+    if (String(url).startsWith('https://openidconnect.googleapis.com/v1/userinfo')) {
+      return Response.json({ sub: 'google-sub-123', email: 'GUser@Example.com', email_verified: true });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+
+  const cbReq = new Request(`https://example.com/api/auth/google/callback?code=auth-code&state=${encodeURIComponent(state)}`, {
+    headers: { Cookie: stateCookie }
+  });
+  const cbRes = await worker.fetch(cbReq, env);
+  assert.equal(cbRes.status, 302);
+  assert.equal(cbRes.headers.get('Location'), 'https://example.com/');
+
+  const cookies = cbRes.headers.getSetCookie();
+  const sessionCookie = cookies.find(c => c.startsWith('dsa_session='))?.split(';')[0];
+  assert.ok(sessionCookie);
+
+  const sess = await worker.fetch(req('auth/session', 'GET', undefined, sessionCookie), env);
+  assert.equal((await sess.json()).user.email, 'guser@example.com');
+});

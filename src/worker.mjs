@@ -166,6 +166,10 @@ function oauthRedirectError(url, message) {
 
 async function handleGoogleCallback(request, env, url) {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return error('Google sign-in is not configured.', 503);
+  const oauthErr = url.searchParams.get('error');
+  if (oauthErr) {
+    return oauthRedirectError(url, oauthErr === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google authentication failed.');
+  }
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
   const expectedState = parseCookies(request)[OAUTH_COOKIE];
@@ -185,6 +189,7 @@ async function handleGoogleCallback(request, env, url) {
   });
   if (!tokenRes.ok) return oauthRedirectError(url, 'Google authentication failed.');
   const tokens = await tokenRes.json();
+  if (!tokens?.access_token) return oauthRedirectError(url, 'Google authentication failed.');
   const userRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
     headers: { Authorization: `Bearer ${tokens.access_token}` }
   });
@@ -298,7 +303,7 @@ export default {
             body: JSON.stringify({
               from: env.RESET_FROM_EMAIL,
               to: [user.email],
-              subject: 'Reset your DSA Compass password',
+              subject: 'Reset your DevBytix password',
               text: `Use this link within 1 hour to set a new password:\n\n${resetLink}\n`
             })
           });
