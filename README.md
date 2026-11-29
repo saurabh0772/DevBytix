@@ -3,11 +3,11 @@
 A responsive, full-stack practice roadmap with 566 curated questions, 31 topics, five learning levels, authentication, difficulty/topic/status filters, search, bookmarks and cross-device progress.
 
 ## Architecture
-- Frontend: HTML, CSS, JavaScript (`public/`). No third-party auth SDK required.
-- Backend: Cloudflare Worker (`src/worker.mjs`), same origin `/api/*`; handles authentication, reads catalog and writes user progress.
+- Frontend: HTML, CSS, JavaScript (`public/`), served via **Cloudflare Pages**. No third-party auth SDK required.
+- Backend: Cloudflare Pages Advanced Mode Worker (`src/worker.mjs` → `public/_worker.js`), same origin `/api/*`; handles authentication, reads catalog and writes user progress.
 - Database: **Cloudflare D1 (SQLite)**. `sql/setup.sql` creates user, session, password-reset, catalog and progress tables, and seeds all 31 categories and 566 questions.
 - Authentication: PBKDF2-SHA256 password hashing (Web Crypto API) with `HttpOnly`, `SameSite=Lax` session cookies stored as SHA-256 hashes in D1 (`dsa_sessions`). Optional Google OAuth (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) and Resend password reset (`RESEND_API_KEY` / `RESET_FROM_EMAIL`) are automatically shown in the UI when configured.
-- Cloudflare serves static assets, Worker API, and D1 database from a single Cloudflare Workers deployment.
+- Cloudflare serves static assets, Pages Worker API, and D1 database from a single Cloudflare Pages deployment (`https://devbytix.pages.dev`).
 
 ## 1. Local setup & run
 In terminal (Node 22+):
@@ -18,7 +18,7 @@ npm test
 npm run dev
 ```
 
-`npm run dev` builds platform logos (`scripts/build.mjs`), initializes the local D1 database (`sql/setup.sql`), and starts `wrangler dev` at `http://localhost:8787`.
+`npm run dev` builds platform logos and `public/_worker.js` (`scripts/build.mjs`), initializes the local D1 database (`sql/setup.sql`), and starts `wrangler pages dev` at `http://localhost:8788`.
 
 If you want to enable optional Google OAuth or password reset emails locally, copy `.dev.vars.example` to `.dev.vars` and fill in the values (do not commit `.dev.vars`):
 
@@ -41,23 +41,24 @@ npx wrangler d1 create dsa-compass
 npm run db:init:remote
 ```
 
-## 3. Deploy to Cloudflare
+## 3. Deploy to Cloudflare Pages
 ```bash
+npx wrangler pages project create devbytix --production-branch=main
 npm run deploy
 ```
 
-Wrangler will deploy both the static frontend and the Worker API with the `DB` D1 binding and print your `*.workers.dev` URL.
+Wrangler will deploy both the static frontend and `public/_worker.js` with the `DB` D1 binding to `https://devbytix.pages.dev`.
 
 ## 4. Optional: Google OAuth & Password Reset
-- **Google OAuth**: Create a Web Application OAuth client in Google Cloud Console with authorized redirect URI `https://<your-domain>/api/auth/google/callback` (and `http://localhost:8787/api/auth/google/callback` for local dev). Set secrets:
+- **Google OAuth**: Create a Web Application OAuth client in Google Cloud Console with authorized redirect URI `https://devbytix.pages.dev/api/auth/google/callback` (and `http://localhost:8788/api/auth/google/callback` for local dev). Set secrets:
   ```bash
-  npx wrangler secret put GOOGLE_CLIENT_ID
-  npx wrangler secret put GOOGLE_CLIENT_SECRET
+  npx wrangler pages secret put GOOGLE_CLIENT_ID --project-name=devbytix
+  npx wrangler pages secret put GOOGLE_CLIENT_SECRET --project-name=devbytix
   ```
 - **Password reset emails (Resend)**: Set secrets:
   ```bash
-  npx wrangler secret put RESEND_API_KEY
-  npx wrangler secret put RESET_FROM_EMAIL
+  npx wrangler pages secret put RESEND_API_KEY --project-name=devbytix
+  npx wrangler pages secret put RESET_FROM_EMAIL --project-name=devbytix
   ```
 
 ## Features / usage

@@ -1,5 +1,5 @@
 import * as icons from 'simple-icons';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 
 await mkdir('public/logos', { recursive: true });
 for (const [name, key] of Object.entries({
@@ -14,4 +14,6 @@ for (const [name, key] of Object.entries({
   const icon = icons[key];
   if (icon) await writeFile(`public/logos/${name}.svg`, icon.svg.replace('<svg ', `<svg fill="#${icon.hex}" `));
 }
-console.log('Frontend assets ready.');
+await copyFile('src/worker.mjs', 'public/_worker.js');
+await writeFile('public/_routes.json', JSON.stringify({ version: 1, include: ['/api/*'], exclude: [] }, null, 2) + '\n');
+console.log('Frontend assets and Pages worker ready.');
