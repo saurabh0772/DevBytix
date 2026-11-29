@@ -1,25 +1,20 @@
 {
-	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "dsa-compass",
-	"main": "src/worker.mjs",
-	"compatibility_date": "2026-01-01",
-	"assets": {
-		"directory": "./public",
-		"binding": "ASSETS",
-		"run_worker_first": [
-			"/api/*"
-		]
-	},
-	"d1_databases": [
-		{
-			"binding": "DB",
-			"database_name": "dsa-compass",
-			"database_id": "00000000-0000-0000-0000-000000000000"
-		},
-		{
-			"binding": "devbytix",
-			"database_name": "dsa-compass",
-			"database_id": "b88ec058-4ece-4a73-a318-3d466a326f47"
-		}
-	]
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dsa-compass",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dsa-compass",
+      "database_id": "b88ec058-4ece-4a73-a318-3d466a326f47"
+    }
+  ]
 }
