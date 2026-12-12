@@ -27,16 +27,21 @@ const EXPAND_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const SHUFFLE_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>';
 
 let cfg={googleEnabled:false,resetEnabled:false},cfgLoaded=false,currentUser=null,mode='signin',recovery=false,resetToken=null,loadedUser=null,loadingUser=null,loadGeneration=0,toastTimer;
+let guestTotalProblems=566,pendingRoute=null;
+const isSignedIn=()=>Boolean(loadedUser);
 let categories=[],problems=[],progress=new Map(),pending=new Set(),expanded=new Set(),expandedPatterns=new Set();
 let companies=[],companyCache=new Map(),companyProgressAll=[],activeCompanySlug=null;
 let compSection='Core',compFilters={query:'',topic:'all',difficulty:'all',platform:'all',status:'all'},compExpanded=new Set(),compPatterns=new Set();
-let page='home',savedTab='all';
-let filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'},showControls=false;
+let cpPlatforms=[],cpSheetCache=new Map(),cpProgressAll=[],activeCpPlatform=null,activeCpSheetKey=null;
+let cpSection='Pupil',cpFilters={query:'',rating:'all',difficulty:'all',mode:'all',status:'all'},cpExpanded=new Set(),cpRevealed=new Set();
+let page='home',savedTab='all',sheetView='table',showAllTopics=false;
+let filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'},showControls=true;
 
 const defaultProgress=()=>({status:'Not started',bookmarked:false});
 const getProgress=id=>progress.get(id)||defaultProgress();
 const defaultCompProgress=()=>({status:'Not started',bookmarked:false,revision:false});
 const getCompProgress=(slug,id)=>companyCache.get(slug)?.progress.get(id)||defaultCompProgress();
+const getCpProgress=(key,id)=>cpSheetCache.get(key)?.progress.get(id)||defaultCompProgress();
 const safeUrl=u=>{try{const a=new URL(u);return a.protocol==='https:'?a.href:'#'}catch{return '#'}};
 function toast(msg){$('toast').textContent=msg;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',4000)}
 function show(which){for(const x of ['loading','auth','workspace'])$(x).hidden=x!==which}
@@ -50,13 +55,16 @@ function authMode(m){
     t.setAttribute('aria-selected',String(active));
   });
   $('auth-title').textContent=reset?'Reset your password':update?'Choose a new password':signup?'Create your account':'Welcome back';
-  $('auth-subtitle').textContent=reset?'We will email you a password reset link.':update?'Choose a strong password for your DevBytix account.':signup?'Start tracking your 566-problem DSA roadmap.':'Sign in to your DevBytix account to continue.';
+  $('auth-subtitle').textContent=reset?'We will email you a password reset link.':update?'Choose a strong password for your DevBytix account.':signup?'Create an account with your username, email, and password.':'Sign in with your username or email to continue.';
   $('auth-submit').textContent=reset?'Send reset link':update?'Update password':signup?'Create account':'Sign in';
-  $('email').closest('label').hidden=update;$('email').required=!update;
+  $('username-label').hidden=!signup;$('username').required=signup;
+  $('email-label').hidden=update;$('email').required=!update;
+  $('email-label-text').textContent=signup||reset?'Email address':'Username or email';
+  $('email').type=signup||reset?'email':'text';
+  $('email').autocomplete=signup||reset?'email':'username';
+  $('email').placeholder=signup||reset?'you@example.com':'username or you@example.com';
   $('password-label').hidden=reset;$('password').required=!reset;
   $('password').autocomplete=signup||update?'new-password':'current-password';
-  $('google').hidden=reset||update;
-  document.querySelector('.or').hidden=reset||update;
   $('forgot').hidden=!cfg.resetEnabled||m!=='signin';
   $('auth-switch-row').hidden=!reset&&!update;
   $('switch-copy').textContent=reset||update?'Remembered your password?':'New to DevBytix?';
@@ -73,12 +81,40 @@ async function api(path,opts={}){
   return data;
 }
 
-function parseHash(h){
-  const clean=String(h||'').replace(/^#/,'');
-  if(clean==='sheet'||clean==='saved'||clean==='companies')return {page:clean,slug:null};
+function parseRoute(){
+  let clean=location.pathname.replace(/^\/+|\/+$/g,'');
+  if(!clean&&location.hash)clean=location.hash.replace(/^#\/?/,'').replace(/\/+$/,'');
+  if(clean==='sheet'||clean==='master-sheet'||clean==='saved'||clean==='companies'||clean==='cp'||clean==='profile')return {page:clean,slug:null};
+  if(clean==='master-dsa-sheet')return {page:'master-sheet',slug:null};
   const m=clean.match(/^companies\/([a-z0-9-]+)$/);
   if(m)return {page:'company',slug:m[1]};
+  const cpSheet=clean.match(/^cp\/([a-z0-9-]+)\/([a-z0-9-]+)$/);
+  if(cpSheet)return {page:'cp-sheet',platformSlug:cpSheet[1],sheetSlug:cpSheet[2]};
+  const cpPlat=clean.match(/^cp\/([a-z0-9-]+)$/);
+  if(cpPlat)return {page:'cp-platform',platformSlug:cpPlat[1]};
   return {page:'home',slug:null};
+}
+
+function updateAuthNav(){
+  const signedIn=isSignedIn();
+  if($('guest-auth'))$('guest-auth').hidden=signedIn;
+  if($('profile-wrap'))$('profile-wrap').hidden=!signedIn;
+}
+
+function openAuthScreen(targetMode='signin',msg=''){
+  closeSignInGate();
+  show('auth');
+  authMode(targetMode);
+  if(msg)$('auth-message').textContent=msg;
+}
+
+function closeSignInGate(){
+  if($('signin-gate'))$('signin-gate').hidden=true;
+}
+
+function requireSignIn(message='Please sign in to open questions, view sheets, and track your progress.'){
+  if($('gate-desc'))$('gate-desc').textContent=message;
+  if($('signin-gate'))$('signin-gate').hidden=false;
 }
 
 async function load(user){
@@ -87,34 +123,67 @@ async function load(user){
   if(!user){
     loadGeneration++;loadedUser=null;loadingUser=null;categories=[];problems=[];progress.clear();
     companies=[];companyCache.clear();companyProgressAll=[];activeCompanySlug=null;
+    cpPlatforms=[];cpSheetCache.clear();cpProgressAll=[];activeCpPlatform=null;activeCpSheetKey=null;
     pending.clear();expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
-    show('auth');authMode('signin');return;
+    cpExpanded.clear();cpRevealed.clear();
+    const generation=loadGeneration;
+    show('loading');$('retry').hidden=true;$('loading-text').textContent='Preparing workspace…';
+    try{
+      const exp=await api('explore');
+      if(generation!==loadGeneration)return;
+      categories=exp.categories||[];
+      guestTotalProblems=Number(exp.totalProblems||566);
+      companies=exp.companies||[];
+      cpPlatforms=exp.cpPlatforms||[];
+      updateAuthNav();
+      show('workspace');
+      const route=parseRoute();
+      if(route.page==='cp-platform')openCpPlatform(route.platformSlug,false);
+      else if(route.page==='companies'||route.page==='cp'||route.page==='home')navigate(route.page,false);
+      else{
+        pendingRoute=route;
+        navigate('home',false);
+        requireSignIn('Please sign in or create an account to open questions, view sheets, and save your progress.');
+      }
+    }catch(e){
+      if(generation!==loadGeneration)return;
+      $('loading-text').textContent=e.message;$('retry').hidden=false;
+    }
+    return;
   }
   const uid=user.id;
-  if(loadedUser===uid){show('workspace');return}
+  if(loadedUser===uid){updateAuthNav();show('workspace');return}
   if(loadingUser===uid)return;
   if(loadedUser&&loadedUser!==uid){
-    progress.clear();companyCache.clear();companyProgressAll=[];pending.clear();
-    expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();loadedUser=null;
+    progress.clear();companyCache.clear();companyProgressAll=[];cpSheetCache.clear();cpProgressAll=[];pending.clear();
+    expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
+    cpExpanded.clear();cpRevealed.clear();loadedUser=null;
   }
   loadingUser=uid;const generation=++loadGeneration;
   show('loading');$('retry').hidden=true;$('loading-text').textContent='Loading your workspace…';
   try{
-    const [cat,pr,compData,compPr]=await Promise.all([
-      api('catalog'),api('progress'),api('companies'),api('company-progress')
+    const [cat,pr,compData,compPr,cpData,cpPr]=await Promise.all([
+      api('catalog'),api('progress'),api('companies'),api('company-progress'),api('cp'),api('cp-progress')
     ]);
     if(generation!==loadGeneration)return;
     categories=cat.categories;problems=cat.problems;
     progress=new Map(pr.map(p=>[p.problem_id,p]));
     companies=compData.companies||[];
     companyProgressAll=compPr||[];
+    cpPlatforms=cpData.platforms||[];
+    cpProgressAll=cpPr||[];
     loadedUser=uid;
-    const email=user.email||'Learner';
-    $('profile-email').textContent=email;$('avatar').textContent=email[0].toUpperCase();
+    updateAuthNav();
+    const displayName=user.username?`@${user.username}`:(user.email||'Learner');
+    $('profile-email').textContent=displayName;$('avatar').textContent=(user.username||user.email||'U')[0].toUpperCase();
+    $('pm-name').textContent=displayName;$('pm-email').textContent=user.email||'';
     show('workspace');
-    const route=parseHash(location.hash);
-    if(route.page==='company')await openCompany(route.slug,false);
-    else navigate(route.page,false);
+    const route=pendingRoute||parseRoute();
+    pendingRoute=null;
+    if(route.page==='company')await openCompany(route.slug,Boolean(pendingRoute));
+    else if(route.page==='cp-platform')openCpPlatform(route.platformSlug,false);
+    else if(route.page==='cp-sheet')await openCpSheet(route.platformSlug,route.sheetSlug,false);
+    else navigate(route.page,true);
   }catch(e){
     if(generation!==loadGeneration)return;
     $('loading-text').textContent=e.message;$('retry').hidden=false;
@@ -126,7 +195,7 @@ async function init(){
     const params=new URLSearchParams(location.search);
     const urlReset=params.get('reset_token');
     const authError=params.get('auth_error');
-    if(urlReset||authError)history.replaceState(null,'',location.pathname+location.hash);
+    if(urlReset||authError)history.replaceState(null,'',location.pathname);
     if(urlReset){recovery=true;resetToken=urlReset}
     const [loadedCfg,sess]=await Promise.all([api('config'),api('auth/session')]);
     cfg=loadedCfg;cfgLoaded=true;
@@ -146,70 +215,129 @@ $('toggle-pass').onclick=()=>{
   $('toggle-pass').setAttribute('aria-label',showPass?'Hide password':'Show password');
   $('toggle-pass').title=showPass?'Hide password':'Show password';
 };
-$('google').onclick=()=>{
-  if(!cfg.googleEnabled){
-    $('auth-message').textContent='Google sign-in is ready once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are added in Cloudflare Pages settings.';
-    return;
-  }
-  $('google').disabled=true;
-  location.href='/api/auth/google';
-};
 $('auth-form').onsubmit=async e=>{
   e.preventDefault();
-  const email=$('email').value.trim(),password=$('password').value,button=$('auth-submit');
+  const username=$('username').value.trim(),identifier=$('email').value.trim(),password=$('password').value,button=$('auth-submit');
   button.disabled=true;$('auth-message').textContent='';
   try{
     if(mode==='signup'){
-      const r=await api('auth/signup',{method:'POST',body:JSON.stringify({email,password})});
+      const r=await api('auth/signup',{method:'POST',body:JSON.stringify({username,email:identifier,password})});
       await load(r.user);
     }else if(mode==='reset'){
-      await api('auth/reset',{method:'POST',body:JSON.stringify({email})});
+      await api('auth/reset',{method:'POST',body:JSON.stringify({email:identifier})});
       $('auth-message').textContent='If the account exists, a reset link has been sent.';
     }else if(mode==='update'){
       const r=await api('auth/update-password',{method:'POST',body:JSON.stringify({token:resetToken,password})});
       recovery=false;resetToken=null;loadedUser=null;
       await load(r.user);toast('Password updated.');
     }else{
-      const r=await api('auth/signin',{method:'POST',body:JSON.stringify({email,password})});
+      const r=await api('auth/signin',{method:'POST',body:JSON.stringify({identifier,password})});
       await load(r.user);
     }
     $('password').value='';
   }catch(e){$('auth-message').textContent=e.message}finally{button.disabled=false}
 };
-$('signout').onclick=async()=>{try{await api('auth/signout',{method:'POST'});history.replaceState(null,'','#home');await load(null)}catch(e){toast(e.message)}};
+async function doSignout(){
+  closeProfileMenu();
+  try{await api('auth/signout',{method:'POST'});history.replaceState(null,'','/');await load(null)}catch(e){toast(e.message)}
+}
+function closeProfileMenu(){
+  const menu=$('profile-menu'),btn=$('profile-btn');
+  if(menu)menu.hidden=true;
+  if(btn)btn.setAttribute('aria-expanded','false');
+}
+if($('signout'))$('signout').onclick=doSignout;
+$('menu-signout').onclick=doSignout;
+if($('nav-progress-pill'))$('nav-progress-pill').onclick=()=>navigate('profile');
+$('menu-profile').onclick=()=>{closeProfileMenu();navigate('profile')};
+$('menu-saved').onclick=()=>{closeProfileMenu();navigate('saved')};
+if($('nav-signin'))$('nav-signin').onclick=()=>openAuthScreen('signin');
+if($('nav-signup'))$('nav-signup').onclick=()=>openAuthScreen('signup');
+if($('auth-explore'))$('auth-explore').onclick=()=>{
+  if(isSignedIn())show('workspace');
+  else{show('workspace');navigate('home',false)}
+};
+if($('gate-signin'))$('gate-signin').onclick=()=>openAuthScreen('signin','Please sign in to open questions and sheets.');
+if($('gate-signup'))$('gate-signup').onclick=()=>openAuthScreen('signup');
+if($('gate-close'))$('gate-close').onclick=closeSignInGate;
+if($('signin-gate'))$('signin-gate').onclick=e=>{if(e.target===$('signin-gate'))closeSignInGate()};
+$('profile-btn').onclick=e=>{
+  e.stopPropagation();
+  const open=$('profile-menu').hidden;
+  $('profile-menu').hidden=!open;
+  $('profile-btn').setAttribute('aria-expanded',String(open));
+};
+document.addEventListener('click',e=>{
+  if(!$('profile-menu').hidden&&!e.target.closest('.profile-wrap'))closeProfileMenu();
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeProfileMenu();closeSignInGate()}
+});
 
 function setTheme(t){
   document.documentElement.dataset.theme=t;
   localStorage.setItem('dsa-theme',t);
   const meta=document.querySelector('meta[name="theme-color"]');
-  if(meta)meta.content=t==='dark'?'#0e0e10':'#f5f6f8';
+  if(meta)meta.content=t==='dark'?'#1a1a1a':'#f7f8fa';
 }
 setTheme(localStorage.getItem('dsa-theme')||'dark');
 $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
-$('menu').onclick=()=>document.querySelector('.sidebar').classList.toggle('open');
+$('menu').onclick=()=>$('lc-links').classList.toggle('open');
 
 function hasActiveFilter(){
   return !!(filters.query.trim()||filters.topic!=='all'||filters.level!=='all'||filters.status!=='all');
 }
 
-function navigate(p,hash=true){
+function navigate(p,push=true){
+  if(!isSignedIn()&&['sheet','master-sheet','saved','profile'].includes(p)){
+    pendingRoute={page:p};
+    requireSignIn(p==='saved'||p==='profile'
+      ?'Please sign in to view your profile, saved questions, and progress.'
+      :'Please sign in to open questions and sheets.');
+    return;
+  }
   if(p==='saved'&&page!=='saved'){filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'};expanded.clear();expandedPatterns.clear()}
+  if(p==='sheet')sheetView='table';
+  else if(p==='master-sheet')sheetView='topics';
   page=p;
   if(p!=='company')activeCompanySlug=null;
-  const targetHash=p==='company'&&activeCompanySlug?`#companies/${activeCompanySlug}`:`#${p}`;
-  if(hash&&location.hash!==targetHash)history.pushState(null,'',targetHash);
-  const navKey=p==='company'?'companies':p;
+  if(p!=='cp-platform'&&p!=='cp-sheet')activeCpPlatform=null;
+  if(p!=='cp-sheet')activeCpSheetKey=null;
+  let targetPath=p==='home'?'/':`/${p}`;
+  if(p==='company'&&activeCompanySlug)targetPath=`/companies/${activeCompanySlug}`;
+  else if(p==='cp-platform'&&activeCpPlatform)targetPath=`/cp/${activeCpPlatform}`;
+  else if(p==='cp-sheet'&&activeCpSheetKey)targetPath=`/cp/${activeCpSheetKey}`;
+  if(push){
+    if(location.pathname!==targetPath||location.hash)history.pushState(null,'',targetPath);
+  }else if(location.hash||location.pathname==='/home'){
+    history.replaceState(null,'',targetPath);
+  }
+  const navKey=p==='company'?'companies':(p==='cp-platform'||p==='cp-sheet')?'cp':p;
+  closeProfileMenu();
   document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===navKey));
-  document.querySelector('.sidebar').classList.remove('open');
+  $('lc-links').classList.remove('open');
   const compName=activeCompanySlug?(companyCache.get(activeCompanySlug)?.company?.name||companies.find(c=>c.slug===activeCompanySlug)?.name||activeCompanySlug):'';
+  const cpPlatObj=activeCpPlatform?cpPlatforms.find(pl=>pl.slug===activeCpPlatform):null;
+  const cpPlatName=cpPlatObj?.name||activeCpPlatform||'';
+  const cpSheetObj=activeCpSheetKey?(cpSheetCache.get(activeCpSheetKey)?.sheet||cpPlatObj?.sheets?.find(s=>`${s.platform_slug}/${s.slug}`===activeCpSheetKey)):null;
+  const cpSheetName=cpSheetObj?.name||'';
   $('breadcrumb').textContent=p==='company'
     ?`Workspace / Company Wise Preparation / ${compName}`
-    :'Workspace / '+({home:'Overview',sheet:'Master sheet',companies:'Company Wise Preparation',saved:'Saved & Revision'}[p]);
+    :p==='cp-platform'
+      ?`Workspace / Competitive Programming / ${cpPlatName}`
+      :p==='cp-sheet'
+        ?`Workspace / Competitive Programming / ${cpPlatName} / ${cpSheetName}`
+        :'Workspace / '+({home:'Explore',sheet:'Problems', 'master-sheet':'Master DSA Sheet',companies:'Company Wise',saved:'Saved & Revision',cp:'Competitive Programming',profile:'Profile'}[p]);
   render();
   window.scrollTo(0,0);
 }
 
 async function openCompany(slug,push=true){
+  if(!isSignedIn()){
+    pendingRoute={page:'company',slug};
+    requireSignIn('Please sign in to open the company sheet and practice questions.');
+    return;
+  }
   if(!companyCache.has(slug)){
     try{
       const d=await api(`companies/${slug}`);
@@ -233,11 +361,58 @@ async function openCompany(slug,push=true){
   navigate('company',push);
 }
 
+function openCpPlatform(platformSlug,push=true){
+  const plat=cpPlatforms.find(p=>p.slug===platformSlug);
+  if(!plat){
+    toast('Platform not found.');
+    navigate('cp',push);
+    return;
+  }
+  activeCpPlatform=platformSlug;
+  navigate('cp-platform',push);
+}
+
+async function openCpSheet(platformSlug,sheetSlug,push=true){
+  if(!isSignedIn()){
+    pendingRoute={page:'cp-sheet',platformSlug,sheetSlug};
+    requireSignIn('Please sign in to open the Codeforces sheet and solve questions.');
+    return;
+  }
+  const key=`${platformSlug}/${sheetSlug}`;
+  if(!cpSheetCache.has(key)){
+    try{
+      const d=await api(`cp/${platformSlug}/${sheetSlug}`);
+      cpSheetCache.set(key,{
+        platform:d.platform,
+        sheet:d.sheet,
+        sections:d.sections||[],
+        categories:d.categories||[],
+        problems:d.problems||[],
+        progress:new Map((d.progress||[]).map(p=>[p.problem_id,p]))
+      });
+    }catch(e){
+      toast(e.message);
+      if(cpPlatforms.some(p=>p.slug===platformSlug))openCpPlatform(platformSlug,push);
+      else navigate('cp',push);
+      return;
+    }
+  }
+  activeCpPlatform=platformSlug;
+  activeCpSheetKey=key;
+  const cached=cpSheetCache.get(key);
+  cpSection=cached?.sections?.[0]?.name||'Pupil';
+  cpFilters={query:'',rating:'all',difficulty:'all',mode:'all',status:'all'};
+  cpExpanded.clear();
+  navigate('cp-sheet',push);
+}
+
 document.querySelectorAll('[data-page]').forEach(x=>x.onclick=()=>navigate(x.dataset.page));
+document.querySelector('.lc-nav .brand')?.addEventListener('click',e=>{e.preventDefault();navigate('home')});
 window.addEventListener('popstate',async()=>{
-  if(!loadedUser)return;
-  const r=parseHash(location.hash);
+  const r=parseRoute();
   if(r.page==='company')await openCompany(r.slug,false);
+  else if(r.page==='cp-platform')openCpPlatform(r.platformSlug,false);
+  else if(r.page==='cp-sheet')await openCpSheet(r.platformSlug,r.sheetSlug,false);
   else navigate(r.page,false);
 });
 
@@ -254,10 +429,7 @@ function counts(){
 
 function sidebar(){
   const c=counts();
-  const pct=c.total?Math.round(100*c.solved/c.total):0;
-  $('side-count').textContent=`${c.solved} / ${c.total} solved`;
-  $('side-bar').style.width=`${c.total?100*c.solved/c.total:0}%`;
-  $('side-pct').textContent=`${pct}% master · ${c.saved} saved`;
+  if($('side-count'))$('side-count').textContent=`${c.solved} / ${c.total}`;
 }
 
 function stats(){
@@ -267,7 +439,7 @@ function stats(){
 
 function topActions(){
   const host=$('top-actions');
-  if(page==='home'||page==='companies'||page==='saved'){host.innerHTML='';return}
+  if(page==='home'||page==='companies'||page==='saved'||page==='cp'||page==='cp-platform'||page==='profile'||page==='sheet'||page==='master-sheet'){host.innerHTML='';return}
   if(page==='company'){
     host.innerHTML=`<button class="icon-btn" id="act-expand-comp" title="Expand or collapse all topics" aria-label="Expand or collapse all topics">${EXPAND_SVG}</button>`;
     $('act-expand-comp').onclick=()=>{
@@ -276,6 +448,17 @@ function topActions(){
       compExpanded.clear();compPatterns.clear();
       if(!anyOpen)for(const c of data.categories)compExpanded.add(c.id);
       drawCompanyTopics();
+    };
+    return;
+  }
+  if(page==='cp-sheet'){
+    host.innerHTML=`<button class="icon-btn" id="act-expand-cp" title="Expand or collapse all rating bands" aria-label="Expand or collapse all rating bands">${EXPAND_SVG}</button>`;
+    $('act-expand-cp').onclick=()=>{
+      const data=cpSheetCache.get(activeCpSheetKey);if(!data)return;
+      const anyOpen=data.categories.some(c=>cpExpanded.has(c.id));
+      cpExpanded.clear();
+      if(!anyOpen)for(const c of data.categories)cpExpanded.add(c.id);
+      drawCpTopics();
     };
     return;
   }
@@ -336,13 +519,433 @@ function bindCompanyCards(){
 
 function home(){
   topActions();
-  const first=problems.find(p=>getProgress(p.id).status!=='Solved');
-  const top=categories.slice(0,3);
-  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">YOUR PERSONAL ROADMAP</div><h1>Welcome to DevBytix.</h1><p>Build a solid foundation. Master one pattern at a time.</p></div></div>${stats()}<h2 class="section-title">Choose your sheet</h2><section class="hero"><div><span class="hero-badge">COMPLETE LEARNING PATH · 566 PROBLEMS</span><h2>DSA Mastery 566</h2><p>From programming foundations to expert-level algorithms. Organized into 31 topics and structured patterns with progress synced to Cloudflare D1.</p><button class="primary" id="open-sheet">Explore master sheet →</button></div><div class="hero-art" aria-hidden="true">&lt;/&gt;</div></section>${companies.length?`<div class="sheet-bar" style="margin-top:24px"><h2 class="section-title" style="margin:0">Company Wise Preparation</h2><button class="text-button" id="all-companies">View all →</button></div><div class="comp-grid">${companies.map(companyCardHtml).join('')}</div>`:''}${first?`<h2 class="section-title">Pick up where you left off</h2><button class="quick" id="continue"><strong>${esc(first.title)} →</strong><small>${esc(categories.find(c=>c.id===first.category_id)?.name)} · ${esc(first.pattern)}</small></button>`:''}<h2 class="section-title">Start with the fundamentals</h2><div class="quick-grid">${top.map(c=>`<button class="quick" data-start="${c.id}"><strong>${esc(c.name)} →</strong><small>${c.problem_count} problems</small></button>`).join('')}</div>`;
-  $('open-sheet').onclick=()=>{filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'};expanded.clear();expandedPatterns.clear();navigate('sheet')};
-  if($('all-companies'))$('all-companies').onclick=()=>navigate('companies');
+  const signedIn=isSignedIn();
+  const c=counts();
+  const dsaTotal=c.total||guestTotalProblems;
+  const attemptedProb=signedIn?problems.find(p=>getProgress(p.id).status==='Attempted'):null;
+  const nextProb=signedIn?(attemptedProb||problems.find(p=>getProgress(p.id).status!=='Solved')):null;
+  const nextCat=nextProb?categories.find(x=>x.id===nextProb.category_id)?.name:'';
+  const nextIsAttempted=nextProb&&getProgress(nextProb.id).status==='Attempted';
+  const firstComp=companies[0];
+  const firstCpPlat=cpPlatforms[0];
+  const firstCpSheet=firstCpPlat?.sheets?.[0];
+  const visibleCats=showAllTopics?categories:categories.slice(0,12);
+
+  $('content').innerHTML=`
+    <div class="lc-explore-layout">
+      <div class="lc-main-col">
+        <div class="dash-search-wrap">
+          <div class="dash-search-box">
+            ${SEARCH_SVG}
+            <input id="dash-search" type="search" placeholder="${signedIn?'Search questions, topics, or patterns across DSA Master Sheet…':'Search questions, topics, or patterns (sign in to open questions)…'}" aria-label="Search DSA questions">
+            <button type="button" class="dash-search-clear" id="dash-search-clear" hidden>Clear</button>
+          </div>
+          <div class="dash-search-results" id="dash-search-results" hidden></div>
+        </div>
+
+        <div>
+          <div class="sheet-bar">
+            <h2 class="section-title" style="margin:0">Study Plans</h2>
+            <button class="btn-pick" id="home-random">${SHUFFLE_SVG} Pick One</button>
+          </div>
+          <div class="lc-plans-grid">
+            <button type="button" class="lc-plan-card" id="open-sheet">
+              <div class="lc-plan-top">
+                <div class="lc-plan-icon dsa">566</div>
+                <div>
+                  <div class="lc-plan-title">DSA Master Sheet</div>
+                  <div class="lc-plan-sub">31 topics · 5 skill levels</div>
+                </div>
+              </div>
+              <div class="meter"><i style="width:${signedIn&&dsaTotal?Math.round(100*c.solved/dsaTotal):0}%"></i></div>
+              <div class="lc-plan-foot"><span>${signedIn?`${c.solved} / ${dsaTotal} solved`:`${dsaTotal} problems`}</span><span>${signedIn?'Explore →':'Sign in →'}</span></div>
+            </button>
+
+            ${firstComp?`
+              <button type="button" class="lc-plan-card" data-open-company="${esc(firstComp.slug)}">
+                <div class="lc-plan-top">
+                  <div class="lc-plan-icon comp">OA</div>
+                  <div>
+                    <div class="lc-plan-title">${esc(firstComp.name)} SP / DSE</div>
+                    <div class="lc-plan-sub">Core ${firstComp.core_count} · Stretch ${firstComp.stretch_count}</div>
+                  </div>
+                </div>
+                <div class="meter"><i style="width:${signedIn&&firstComp.total_count?Math.round(100*liveCompanyStats(firstComp).solved/firstComp.total_count):0}%"></i></div>
+                <div class="lc-plan-foot"><span>${signedIn?`${liveCompanyStats(firstComp).solved} / ${firstComp.total_count} solved`:`${firstComp.total_count} questions`}</span><span>${signedIn?'Explore →':'Sign in →'}</span></div>
+              </button>`:''}
+
+            ${firstCpPlat&&firstCpSheet?`
+              <button type="button" class="lc-plan-card" id="home-open-cf">
+                <div class="lc-plan-top">
+                  <div class="lc-plan-icon cf">CF</div>
+                  <div>
+                    <div class="lc-plan-title">${esc(firstCpSheet.name)}</div>
+                    <div class="lc-plan-sub">1000–1800 Rated · ${firstCpSheet.reserve_count} reserve</div>
+                  </div>
+                </div>
+                <div class="meter"><i style="width:${signedIn&&firstCpSheet.total_count?Math.round(100*liveCpSheetStats(firstCpSheet).solved/firstCpSheet.total_count):0}%"></i></div>
+                <div class="lc-plan-foot"><span>${signedIn?`${liveCpSheetStats(firstCpSheet).solved} / ${firstCpSheet.total_count} solved`:`${firstCpSheet.total_count} + ${firstCpSheet.reserve_count} problems`}</span><span>${signedIn?'Explore →':'Sign in →'}</span></div>
+              </button>`:''}
+          </div>
+        </div>
+
+        <div>
+          <div class="sheet-bar">
+            <h2 class="section-title" style="margin:0">Topics (${categories.length})</h2>
+            <button class="text-button" id="home-toggle-topics" style="font-size:12.5px">${showAllTopics?'Show less':`Show all ${categories.length} topics`}</button>
+          </div>
+          <div class="lc-topic-strip">
+            ${visibleCats.map(cat=>{
+              const arr=signedIn?problems.filter(p=>p.category_id===cat.id):[];
+              const solved=arr.filter(p=>getProgress(p.id).status==='Solved').length;
+              const done=arr.length>0&&solved===arr.length;
+              return `<button type="button" class="lc-topic-pill ${done?'done':''}" data-start="${cat.id}">${esc(cat.name)} <span>${cat.problem_count}</span></button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        ${nextProb?`
+          <div class="lc-cal-card">
+            <div class="lc-cal-head">
+              <strong>${nextIsAttempted?'Resume Attempted Problem':'Recommended Next Problem'}</strong>
+              <span class="level ${nextProb.level.toLowerCase()}">${esc(LABEL[nextProb.level])}</span>
+            </div>
+            <div class="lc-potd-title">${nextProb.sort_order}. ${esc(nextProb.title)}</div>
+            <div class="lc-potd-meta"><span>${esc(nextCat)}</span><span>·</span><span>${esc(nextProb.pattern)}</span><span>·</span><span>${esc(nextProb.platform)}</span></div>
+            <div class="lc-potd-btns">
+              <button type="button" class="primary" id="continue">Solve in Sheet →</button>
+              <a class="btn-secondary" href="${esc(safeUrl(nextProb.url))}" target="_blank" rel="noopener noreferrer">Open on ${esc(nextProb.platform)} ↗</a>
+            </div>
+          </div>`:`
+          <div class="lc-cal-card">
+            <div class="lc-cal-head">
+              <strong>What DevBytix Provides</strong>
+              <span class="comp-badge">FREE ROADMAP</span>
+            </div>
+            <div class="lc-potd-title">Structured DSA, Company OAs &amp; Codeforces Ladders</div>
+            <div class="lc-potd-meta"><span>566 DSA Problems</span><span>·</span><span>179 Infosys OA Questions</span><span>·</span><span>361 Codeforces Problems</span></div>
+            <div class="lc-potd-btns">
+              <button type="button" class="primary" id="guest-cta-signin">Sign in to Start Practicing →</button>
+              <button type="button" class="btn-secondary" id="guest-cta-signup">Create Free Account</button>
+            </div>
+          </div>`}
+      </div>
+
+      <aside class="lc-side-col">
+        <section class="lc-cal-card">
+          <div class="lc-cal-head">
+            <strong>Quick Access</strong>
+            <button class="text-button" id="home-profile" style="font-size:12px">${signedIn?'Profile →':'Sign in →'}</button>
+          </div>
+          <div class="lc-prof-stats" style="border-top:0;padding-top:0">
+            <div class="lc-prof-stat-row"><span>DSA Master Sheet</span><strong>${signedIn?`${c.solved} / ${dsaTotal}`:`${dsaTotal} problems`}</strong></div>
+            ${firstComp?`<div class="lc-prof-stat-row"><span>${esc(firstComp.name)} OA</span><strong>${signedIn?`${liveCompanyStats(firstComp).solved} / ${firstComp.total_count}`:`${firstComp.total_count} questions`}</strong></div>`:''}
+            ${firstCpSheet?`<div class="lc-prof-stat-row"><span>Codeforces Ladder</span><strong>${signedIn?`${liveCpSheetStats(firstCpSheet).solved} / ${firstCpSheet.total_count}`:`${firstCpSheet.total_count} + ${firstCpSheet.reserve_count}`}</strong></div>`:''}
+          </div>
+          <button type="button" class="btn-secondary" id="home-saved" style="width:100%;justify-content:center">${signedIn?'Open Saved & Revision':'Sign in to Track Progress'}</button>
+        </section>
+      </aside>
+    </div>
+  `;
+
+  const resetAndGoSheet=(level='all')=>{
+    filters={query:'',topic:'all',level,status:'all',sort:'learning'};
+    expanded.clear();expandedPatterns.clear();
+    navigate('master-sheet');
+  };
+  $('home-random').onclick=()=>{
+    if(!signedIn){requireSignIn('Please sign in to pick and solve problems.');return}
+    const pool=problems.filter(p=>getProgress(p.id).status!=='Solved');
+    const src=pool.length?pool:problems;
+    if(!src.length)return;
+    const pick=src[Math.floor(Math.random()*src.length)];
+    openTopic(pick.category_id,pick.id,pick.pattern);
+  };
+  $('home-profile').onclick=()=>navigate('profile');
+  $('home-saved').onclick=()=>navigate('saved');
+  $('open-sheet').onclick=()=>resetAndGoSheet('all');
+  $('home-toggle-topics').onclick=()=>{showAllTopics=!showAllTopics;home()};
   bindCompanyCards();
-  if(first)$('continue').onclick=()=>openTopic(first.category_id,first.id,first.pattern);
+  if($('home-open-cf')&&firstCpPlat&&firstCpSheet){
+    $('home-open-cf').onclick=()=>openCpSheet(firstCpPlat.slug,firstCpSheet.slug);
+  }
+  if($('guest-cta-signin'))$('guest-cta-signin').onclick=()=>openAuthScreen('signin');
+  if($('guest-cta-signup'))$('guest-cta-signup').onclick=()=>openAuthScreen('signup');
+  if(nextProb&&$('continue'))$('continue').onclick=()=>openTopic(nextProb.category_id,nextProb.id,nextProb.pattern);
+  document.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>{
+    const id=Number(b.dataset.start);
+    if(!signedIn){
+      pendingRoute={page:'master-sheet'};
+      requireSignIn('Please sign in to open questions in this topic.');
+      return;
+    }
+    filters={query:'',topic:String(id),level:'all',status:'all',sort:'learning'};
+    expanded=new Set([id]);
+    expandedPatterns.clear();
+    navigate('master-sheet');
+  });
+
+  bindQuickSearch();
+}
+
+function bindQuickSearch(){
+  const searchInp=$('dash-search'),resBox=$('dash-search-results'),clearBtn=$('dash-search-clear');
+  if(!searchInp)return;
+  const runDashSearch=()=>{
+    const q=searchInp.value.trim().toLowerCase();
+    clearBtn.hidden=!q;
+    if(!q){resBox.hidden=true;resBox.innerHTML='';return}
+    if(!isSignedIn()){
+      resBox.hidden=false;
+      resBox.innerHTML='<button type="button" class="dash-search-item" id="guest-search-signin"><div><strong>Please sign in</strong><small>Sign in or create an account to search and open questions.</small></div><span class="comp-badge">Sign in →</span></button>';
+      $('guest-search-signin').onclick=()=>requireSignIn('Please sign in to search and open questions.');
+      return;
+    }
+    const matches=problems.filter(p=>{
+      const catName=categories.find(x=>x.id===p.category_id)?.name||'';
+      return [p.title,p.pattern,catName,p.platform].join(' ').toLowerCase().includes(q);
+    }).slice(0,8);
+    resBox.hidden=false;
+    if(!matches.length){
+      resBox.innerHTML='<div class="dash-search-item"><span>No matching questions found in DSA Master Sheet.</span></div>';
+      return;
+    }
+    resBox.innerHTML=matches.map(p=>{
+      const catName=categories.find(x=>x.id===p.category_id)?.name||'';
+      const st=getProgress(p.id).status;
+      return `<button type="button" class="dash-search-item" data-jump-prob="${esc(p.id)}"><div><strong>${esc(p.title)}</strong><small>${esc(catName)} · ${esc(p.pattern)}</small></div><div class="dash-search-meta"><span class="level ${p.level.toLowerCase()}">${esc(LABEL[p.level])}</span><span class="meta-chip">${esc(st)}</span></div></button>`;
+    }).join('');
+    resBox.querySelectorAll('[data-jump-prob]').forEach(b=>b.onclick=()=>{
+      const p=problems.find(x=>x.id===b.dataset.jumpProb);
+      if(p)openTopic(p.category_id,p.id,p.pattern);
+    });
+  };
+  searchInp.addEventListener('input',runDashSearch);
+  clearBtn.onclick=()=>{searchInp.value='';runDashSearch();searchInp.focus()};
+}
+
+function profilePage(){
+  topActions();
+  const c=counts();
+  const compTotals=companies.reduce((a,co)=>({
+    total:a.total+(co.total_count||0),
+    solved:a.solved+liveCompanyStats(co).solved,
+    attempted:a.attempted+liveCompanyStats(co).attempted,
+    bookmarked:a.bookmarked+liveCompanyStats(co).bookmarked,
+    revision:a.revision+liveCompanyStats(co).revision
+  }),{total:0,solved:0,attempted:0,bookmarked:0,revision:0});
+  const cpSheets=cpPlatforms.flatMap(pl=>pl.sheets||[]);
+  const cpTotals=cpSheets.reduce((a,sh)=>{
+    const st=liveCpSheetStats(sh);
+    return {
+      total:a.total+(sh.total_count||0),
+      solved:a.solved+st.solved,
+      attempted:a.attempted+st.attempted,
+      bookmarked:a.bookmarked+st.bookmarked,
+      revision:a.revision+st.revision
+    };
+  },{total:0,solved:0,attempted:0,bookmarked:0,revision:0});
+
+  const combinedTotal=c.total+compTotals.total+cpTotals.total;
+  const combinedSolved=c.solved+compTotals.solved+cpTotals.solved;
+  const combinedPct=combinedTotal?Math.round(100*combinedSolved/combinedTotal):0;
+
+  const dsaPct=c.total?Math.round(100*c.solved/c.total):0;
+  const ringR=44,ringC=2*Math.PI*ringR,ringOffset=ringC*(1-(c.total?c.solved/c.total:0));
+  const totalBookmarks=c.saved+compTotals.bookmarked+cpTotals.bookmarked;
+  const totalRevision=compTotals.revision+cpTotals.revision;
+
+  const levelBreakdown=LEVELS.map(lv=>{
+    const arr=problems.filter(p=>p.level===lv);
+    const solved=arr.filter(p=>getProgress(p.id).status==='Solved').length;
+    const pct=arr.length?Math.round(100*solved/arr.length):0;
+    return {lv,label:LABEL[lv],total:arr.length,solved,pct};
+  });
+
+  const topicStats=categories.map(cat=>{
+    const arr=problems.filter(p=>p.category_id===cat.id);
+    const solved=arr.filter(p=>getProgress(p.id).status==='Solved').length;
+    const attempted=arr.filter(p=>getProgress(p.id).status==='Attempted').length;
+    const pct=arr.length?Math.round(100*solved/arr.length):0;
+    return {...cat,solved,attempted,pct};
+  });
+  const activeTopics=topicStats.filter(t=>(t.solved>0||t.attempted>0)&&t.solved<t.problem_count);
+  const momentumTopics=(activeTopics.length?activeTopics:topicStats).slice(0,5);
+
+  const handle=currentUser?.username?`@${currentUser.username}`:(currentUser?.email?.split('@')[0]||'Learner');
+  const initial=(currentUser?.username||currentUser?.email||'U')[0].toUpperCase();
+  const firstComp=companies[0];
+  const firstCpPlat=cpPlatforms[0];
+  const firstCpSheet=firstCpPlat?.sheets?.[0];
+
+  $('content').innerHTML=`
+    <div class="lc-profile-grid">
+      <aside class="lc-prof-side">
+        <section class="lc-prof-card">
+          <div class="lc-prof-identity">
+            <div class="lc-avatar-lg">${esc(initial)}</div>
+            <div style="min-width:0">
+              <h1>${esc(handle)}</h1>
+              <small>${esc(currentUser?.email||'')}</small>
+            </div>
+          </div>
+          <div class="lc-prof-stats">
+            <div class="lc-prof-stat-row"><span>All Tracks Solved</span><strong>${combinedSolved} / ${combinedTotal} (${combinedPct}%)</strong></div>
+            <div class="lc-prof-stat-row"><span>DSA Master Sheet</span><strong>${c.solved} / ${c.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Company Wise</span><strong>${compTotals.solved} / ${compTotals.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Codeforces Ladder</span><strong>${cpTotals.solved} / ${cpTotals.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Bookmarked</span><strong>${totalBookmarks}</strong></div>
+            <div class="lc-prof-stat-row"><span>Marked for Revision</span><strong>${totalRevision}</strong></div>
+          </div>
+          <div class="lc-prof-actions">
+            <button type="button" class="btn-secondary" id="prof-saved" style="width:100%;justify-content:center">Saved &amp; Revision (${totalBookmarks+totalRevision})</button>
+            <button type="button" class="btn-secondary" id="prof-signout" style="width:100%;justify-content:center">Sign out</button>
+          </div>
+        </section>
+      </aside>
+
+      <div class="lc-prof-main">
+        <div class="lc-analytics-top">
+          <section class="lc-donut-card">
+            <div class="dash-card-head" style="margin:0">
+              <h2>Solved Problems (DSA Master Sheet)</h2>
+              <span>${dsaPct}%</span>
+            </div>
+            <div class="lc-donut-body">
+              <div class="lc-ring-lg" aria-label="${dsaPct}% DSA solved">
+                <svg viewBox="0 0 108 108">
+                  <circle class="lc-ring-bg" cx="54" cy="54" r="${ringR}"/>
+                  <circle class="lc-ring-fg" cx="54" cy="54" r="${ringR}" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"/>
+                </svg>
+                <div class="lc-ring-center"><strong>${c.solved}</strong><small>/ ${c.total} Solved</small></div>
+              </div>
+              <div class="lc-diff-bars">
+                ${levelBreakdown.map(d=>`
+                  <button type="button" class="lc-diff-btn" data-dash-level="${esc(d.lv)}">
+                    <div class="lc-diff-top">
+                      <span class="lc-diff-lbl level ${d.lv.toLowerCase()}">${esc(d.label)}</span>
+                      <strong>${d.solved} <span>/ ${d.total}</span></strong>
+                    </div>
+                    <div class="lc-bar-track"><i class="${d.lv.toLowerCase()}" style="width:${d.pct}%"></i></div>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </section>
+
+          <section class="lc-donut-card">
+            <div class="dash-card-head" style="margin:0">
+              <h2>Overall Activity</h2>
+              <span>All Tracks</span>
+            </div>
+            <div class="lc-prof-stats" style="border-top:0;padding-top:0">
+              <div class="lc-prof-stat-row"><span>Combined Solved</span><strong>${combinedSolved} / ${combinedTotal}</strong></div>
+              <div class="lc-prof-stat-row"><span>Attempted (DSA)</span><strong>${c.attempted}</strong></div>
+              <div class="lc-prof-stat-row"><span>Attempted (Company &amp; CP)</span><strong>${compTotals.attempted+cpTotals.attempted}</strong></div>
+              <div class="lc-prof-stat-row"><span>Saved Bookmarks</span><strong>${totalBookmarks}</strong></div>
+              <div class="lc-prof-stat-row"><span>Revision Queue</span><strong>${totalRevision}</strong></div>
+            </div>
+            <button type="button" class="primary" id="prof-go-sheet">Continue DSA Master Sheet →</button>
+          </section>
+        </div>
+
+        <section class="dash-card">
+          <div class="dash-card-head">
+            <h2>Study Plans Progress</h2>
+            <span>3 structured roadmaps</span>
+          </div>
+          <div class="track-list">
+            <article class="track-item">
+              <div class="track-top">
+                <div>
+                  <span class="comp-badge">CORE CURRICULUM</span>
+                  <h3>DSA Master Sheet</h3>
+                  <p>566 curated problems across 31 topics, organized by pattern and 5 skill levels.</p>
+                </div>
+                <span class="meta-chip">${c.solved} / ${c.total}</span>
+              </div>
+              <div class="meter"><i style="width:${dsaPct}%"></i></div>
+              <div class="track-foot">
+                <small style="color:var(--dim);font-size:11.5px">${dsaPct}% complete · ${c.attempted} attempted</small>
+                <button class="primary" id="open-sheet">Open Problems →</button>
+              </div>
+            </article>
+
+            ${firstComp?`
+              <article class="track-item">
+                <div class="track-top">
+                  <div>
+                    <span class="comp-badge">COMPANY WISE</span>
+                    <h3>${esc(firstComp.name)} — ${esc(firstComp.sheet_name)}</h3>
+                    <p>${esc(firstComp.description)}</p>
+                  </div>
+                  <span class="meta-chip">${liveCompanyStats(firstComp).solved} / ${firstComp.total_count}</span>
+                </div>
+                <div class="meter"><i style="width:${firstComp.total_count?Math.round(100*liveCompanyStats(firstComp).solved/firstComp.total_count):0}%"></i></div>
+                <div class="track-foot">
+                  <small style="color:var(--dim);font-size:11.5px">Core ${liveCompanyStats(firstComp).coreSolved}/${firstComp.core_count} · Stretch ${liveCompanyStats(firstComp).stretchSolved}/${firstComp.stretch_count}</small>
+                  <button class="primary" data-open-company="${esc(firstComp.slug)}">Open ${esc(firstComp.name)} →</button>
+                </div>
+              </article>`:''}
+
+            ${firstCpPlat&&firstCpSheet?`
+              <article class="track-item">
+                <div class="track-top">
+                  <div>
+                    <span class="comp-badge">COMPETITIVE PROGRAMMING</span>
+                    <h3>${esc(firstCpPlat.name)} — ${esc(firstCpSheet.name)}</h3>
+                    <p>${esc(firstCpSheet.description)}</p>
+                  </div>
+                  <span class="meta-chip">${liveCpSheetStats(firstCpSheet).solved} / ${firstCpSheet.total_count}</span>
+                </div>
+                <div class="meter"><i style="width:${firstCpSheet.total_count?Math.round(100*liveCpSheetStats(firstCpSheet).solved/firstCpSheet.total_count):0}%"></i></div>
+                <div class="track-foot">
+                  <small style="color:var(--dim);font-size:11.5px">1000–1800 Rated · ${firstCpSheet.reserve_count} reserve</small>
+                  <button class="primary" id="dash-open-cf-sheet">Open ${esc(firstCpSheet.name)} →</button>
+                </div>
+              </article>`:''}
+          </div>
+        </section>
+
+        <section class="dash-card">
+          <div class="dash-card-head">
+            <h2>${activeTopics.length?'Topics In Progress':'Recommended Starting Topics'}</h2>
+            <button class="text-button" id="dash-all-topics" style="font-size:12px">All 31 topics →</button>
+          </div>
+          <div class="topic-mini-list">
+            ${momentumTopics.map(t=>`
+              <button type="button" class="topic-mini" data-start="${t.id}">
+                <div class="topic-mini-info">
+                  <strong>${esc(t.name)}</strong>
+                  <small>${t.problem_count} problems${t.attempted?` · ${t.attempted} attempted`:''}</small>
+                </div>
+                <div class="topic-mini-prog">
+                  <div class="meter"><i style="width:${t.pct}%"></i></div>
+                  <span>${t.solved}/${t.problem_count}</span>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+
+  const resetAndGoSheet=(level='all')=>{
+    filters={query:'',topic:'all',level,status:'all',sort:'learning'};
+    expanded.clear();expandedPatterns.clear();
+    navigate('master-sheet');
+  };
+  $('prof-saved').onclick=()=>navigate('saved');
+  $('prof-signout').onclick=doSignout;
+  $('prof-go-sheet').onclick=()=>resetAndGoSheet('all');
+  $('open-sheet').onclick=()=>resetAndGoSheet('all');
+  $('dash-all-topics').onclick=()=>resetAndGoSheet('all');
+  bindCompanyCards();
+  if($('dash-open-cf-sheet')&&firstCpPlat&&firstCpSheet){
+    $('dash-open-cf-sheet').onclick=()=>openCpSheet(firstCpPlat.slug,firstCpSheet.slug);
+  }
+  document.querySelectorAll('[data-dash-level]').forEach(b=>b.onclick=()=>resetAndGoSheet(b.dataset.dashLevel));
   document.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>openTopic(Number(b.dataset.start)));
 }
 
@@ -356,7 +959,7 @@ function openTopic(id,problem,pattern){
   filters={query:'',topic:problem?'all':String(id),level:'all',status:'all',sort:'learning'};
   expanded=new Set([id]);
   expandedPatterns=pattern?new Set([`${id}::${pattern}`]):new Set();
-  navigate('sheet');
+  navigate('master-sheet');
   if(problem)setTimeout(()=>document.getElementById(problem)?.scrollIntoView({block:'center',behavior:'smooth'}),20);
 }
 
@@ -365,14 +968,57 @@ function options(items,selected){
 }
 
 function sheet(){
-  const controlsVisible=showControls||hasActiveFilter();
   topActions();
-  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">DSA MASTERY 566</div><h1>Master sheet</h1><p>31 topics · structured by pattern · synced across devices</p></div></div>${controlsVisible?`<div class="filters"><input id="search" type="search" placeholder="Search questions, patterns or platforms…" aria-label="Search questions" value="${esc(filters.query)}"><select id="topic-filter" aria-label="Topic">${options([['all','All topics'],...categories.map(c=>[c.id,c.name])],filters.topic)}</select><select id="level-filter" aria-label="Difficulty">${options([['all','All levels'],...LEVELS.map(l=>[l,LABEL[l]])],filters.level)}</select><select id="status-filter" aria-label="Status">${options([['all','All statuses'],...['Not started','Attempted','Solved'].map(s=>[s,s])],filters.status)}</select><select id="sort-filter" aria-label="Sort order">${options([['learning','Learning order'],['difficulty','Difficulty order']],filters.sort)}</select><button id="clear">Reset</button></div>`:''}<div class="result-line" id="result-count"></div><div id="topics"></div><p class="note">Difficulty is a curated learning stage (Medium = Intermediate; Hard = Advanced). Expand any topic to explore its patterns.</p>`;
-  if(controlsVisible){
-    const bind=(id,key,event)=>$(id).addEventListener(event,e=>{filters[key]=e.target.value;drawTopics()});
-    bind('search','query','input');bind('topic-filter','topic','change');bind('level-filter','level','change');bind('status-filter','status','change');bind('sort-filter','sort','change');
-    $('clear').onclick=()=>{filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'};expanded.clear();expandedPatterns.clear();showControls=false;sheet()};
-  }
+  const isTopics=page==='master-sheet'||sheetView==='topics';
+  const visibleCats=showAllTopics?categories:categories.slice(0,12);
+  $('content').innerHTML=`
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">${isTopics?'MASTER DSA SHEET · 31 TOPICS':'PROBLEMSET · 566 PROBLEMS'}</div>
+        <h1>${isTopics?'Master DSA Sheet':'Problems'}</h1>
+        <p>${isTopics?'31 topics · structured by pattern · synced across devices':'All 566 curated DSA problems · synced across devices'}</p>
+      </div>
+      <div class="lc-view-switch" role="tablist" aria-label="Sheet view">
+        <button type="button" class="lc-view-btn ${!isTopics?'active':''}" data-sheet-view="table">Table</button>
+        <button type="button" class="lc-view-btn ${isTopics?'active':''}" data-sheet-view="topics">Topic Tree</button>
+      </div>
+    </div>
+
+    <div class="lc-topic-strip" style="margin-bottom:14px">
+      <button type="button" class="lc-topic-pill ${filters.topic==='all'?'active':''}" data-pill-topic="all">All Topics <span>${problems.length}</span></button>
+      ${visibleCats.map(c=>`<button type="button" class="lc-topic-pill ${String(filters.topic)===String(c.id)?'active':''}" data-pill-topic="${c.id}">${esc(c.name)} <span>${c.problem_count}</span></button>`).join('')}
+      <button type="button" class="text-button" id="sheet-toggle-topics" style="font-size:12px;padding:0 6px">${showAllTopics?'Less ▲':`+${categories.length-12} more`}</button>
+    </div>
+
+    <div class="lc-toolbar">
+      <input id="search" type="search" placeholder="Search questions, patterns or platforms…" aria-label="Search questions" value="${esc(filters.query)}">
+      <select id="topic-filter" aria-label="Topic">${options([['all','All topics'],...categories.map(c=>[c.id,c.name])],filters.topic)}</select>
+      <select id="level-filter" aria-label="Difficulty">${options([['all','Difficulty'],...LEVELS.map(l=>[l,LABEL[l]])],filters.level)}</select>
+      <select id="status-filter" aria-label="Status">${options([['all','Status'],...['Not started','Attempted','Solved'].map(s=>[s,s])],filters.status)}</select>
+      <select id="sort-filter" aria-label="Sort order">${options([['learning','Order: Default'],['difficulty','Order: Difficulty']],filters.sort)}</select>
+      <button type="button" class="btn-pick" id="sheet-pick">${SHUFFLE_SVG} Pick One</button>
+      <button type="button" class="btn-secondary" id="clear">Reset</button>
+    </div>
+    <div class="result-line" id="result-count"></div>
+    <div id="topics"></div>
+    <p class="note">Difficulty labels map to curated stages (Medium = Intermediate; Hard = Advanced).</p>
+  `;
+
+  document.querySelectorAll('[data-sheet-view]').forEach(b=>b.onclick=()=>{
+    navigate(b.dataset.sheetView==='topics'?'master-sheet':'sheet');
+  });
+  document.querySelectorAll('[data-pill-topic]').forEach(b=>b.onclick=()=>{filters.topic=b.dataset.pillTopic;$('topic-filter').value=filters.topic;sheet()});
+  $('sheet-toggle-topics').onclick=()=>{showAllTopics=!showAllTopics;sheet()};
+  $('sheet-pick').onclick=()=>{
+    const candidates=problems.filter(p=>getProgress(p.id).status!=='Solved');
+    const src=candidates.length?candidates:problems;
+    if(!src.length)return;
+    const pick=src[Math.floor(Math.random()*src.length)];
+    openTopic(pick.category_id,pick.id,pick.pattern);
+  };
+  const bind=(id,key,event)=>$(id).addEventListener(event,e=>{filters[key]=e.target.value;if(key==='topic')sheet();else drawTopics()});
+  bind('search','query','input');bind('topic-filter','topic','change');bind('level-filter','level','change');bind('status-filter','status','change');bind('sort-filter','sort','change');
+  $('clear').onclick=()=>{filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'};expanded.clear();expandedPatterns.clear();sheet()};
   drawTopics();
 }
 
@@ -427,12 +1073,48 @@ function groupByPattern(list,sortMode='learning'){
   return Array.from(map.entries());
 }
 
+function tableRow(p){
+  const s=getProgress(p.id),url=safeUrl(p.url),isSolved=s.status==='Solved',isAtt=s.status==='Attempted';
+  const catName=categories.find(c=>c.id===p.category_id)?.name||'';
+  const chkCls=isSolved?'checked':isAtt?'attempted':'';
+  return `<div class="lc-row" id="${esc(p.id)}">
+    <button class="lc-check ${chkCls}" data-check="${esc(p.id)}" aria-label="Mark ${esc(p.title)} as ${isSolved?'not started':'solved'}" aria-pressed="${isSolved}" ${pending.has(p.id)?'disabled':''}>${isSolved?CHECK_SVG:(isAtt?'•':'')}</button>
+    <div class="lc-row-title">
+      <a class="${isSolved?'is-solved':''}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${p.sort_order}. ${esc(p.title)}</a>
+      ${p.track==='Core practice'?'<span class="tag-core">Core</span>':''}
+    </div>
+    <div class="lc-row-cat" title="${esc(catName)} · ${esc(p.pattern)}">${esc(catName)} · ${esc(p.pattern)}</div>
+    <div>${logo(p)}</div>
+    <span class="level ${p.level.toLowerCase()}">${esc(LABEL[p.level])}</span>
+    <div class="lc-row-actions">
+      <button class="act-btn ${s.bookmarked?'saved':''}" data-star="${esc(p.id)}" title="${s.bookmarked?'Remove bookmark':'Bookmark'}" aria-pressed="${s.bookmarked}" ${pending.has(p.id)?'disabled':''}>${s.bookmarked?BOOKMARK_FILLED_SVG:BOOKMARK_SVG}</button>
+      <a class="act-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open problem">${EXT_SVG}</a>
+    </div>
+  </div>`;
+}
+
 function drawTopics(){
   const query=filters.query.trim().toLowerCase();
   const matched=problems.filter(p=>(filters.topic==='all'||String(p.category_id)===filters.topic)&&(filters.level==='all'||p.level===filters.level)&&(filters.status==='all'||getProgress(p.id).status===filters.status)&&(!query||[p.title,p.pattern,p.platform,categories.find(c=>c.id===p.category_id)?.name].join(' ').toLowerCase().includes(query)));
   const forced=!!query||filters.topic!=='all'||filters.level!=='all'||filters.status!=='all';
   const totalSolved=matched.filter(p=>getProgress(p.id).status==='Solved').length;
   $('result-count').textContent=forced?`${matched.length} matching problems · ${totalSolved} solved`:`${totalSolved} / ${matched.length} solved across ${categories.length} topics`;
+
+  if(sheetView==='table'){
+    const sorted=filters.sort==='difficulty'
+      ?[...matched].sort((a,b)=>(LEVELS.indexOf(a.level)-LEVELS.indexOf(b.level))||(a.sort_order-b.sort_order))
+      :matched;
+    $('topics').innerHTML=sorted.length
+      ?`<div class="lc-table"><div class="lc-table-head"><span>Status</span><span>Title</span><span>Topic · Pattern</span><span>Judge</span><span>Difficulty</span><span style="text-align:right">Actions</span></div>${sorted.map(tableRow).join('')}</div>`
+      :'<div class="empty">No matching problems. Try changing your filters.</div>';
+    hydrateLogos();
+    document.querySelectorAll('[data-check]').forEach(b=>b.onclick=()=>{
+      const id=b.dataset.check;
+      save(id,{status:getProgress(id).status==='Solved'?'Not started':'Solved'});
+    });
+    document.querySelectorAll('[data-star]').forEach(b=>b.onclick=()=>save(b.dataset.star,{bookmarked:!getProgress(b.dataset.star).bookmarked}));
+    return;
+  }
 
   let html='';
   for(const c of categories){
@@ -493,7 +1175,7 @@ async function save(id,patch){
   const user=loadedUser;
   const next={...getProgress(id),...patch};
   pending.add(id);
-  if(page==='sheet')drawTopics();
+  if(page==='sheet'||page==='master-sheet')drawTopics();
   try{
     const p=await api('progress/'+id,{method:'PUT',body:JSON.stringify(next)});
     if(loadedUser===user){progress.set(id,p);toast('Progress saved.')}
@@ -501,7 +1183,7 @@ async function save(id,patch){
   finally{
     if(loadedUser===user){
       pending.delete(id);sidebar();
-      if(page==='sheet')drawTopics();
+      if(page==='sheet'||page==='master-sheet')drawTopics();
       else if(page==='saved')savedPage();
       else render();
     }
@@ -705,20 +1387,289 @@ async function saveCompanyProgress(slug,id,patch){
   }
 }
 
+/* ---------------- Competitive Programming Views ---------------- */
+const CP_MODE_ORDER=['Guided','Mixed','Timed'];
+
+function liveCpSheetStats(sh){
+  const key=`${sh.platform_slug}/${sh.slug}`;
+  const cached=cpSheetCache.get(key);
+  if(cached){
+    let solved=0,attempted=0,pupilSolved=0,specialistSolved=0,expertSolved=0,reserveSolved=0,bookmarked=0,revision=0;
+    for(const p of cached.problems){
+      const s=getCpProgress(key,p.id);
+      if(p.is_reserve){
+        if(s.status==='Solved')reserveSolved++;
+      }else{
+        if(s.status==='Solved'){
+          solved++;
+          if(p.section==='Pupil')pupilSolved++;
+          else if(p.section==='Specialist')specialistSolved++;
+          else if(p.section==='Expert')expertSolved++;
+        }else if(s.status==='Attempted')attempted++;
+      }
+      if(s.bookmarked)bookmarked++;
+      if(s.revision)revision++;
+    }
+    return {solved,attempted,pupilSolved,specialistSolved,expertSolved,reserveSolved,bookmarked,revision};
+  }
+  const rows=cpProgressAll.filter(r=>r.sheet_id===sh.id);
+  let solved=0,attempted=0,pupilSolved=0,specialistSolved=0,expertSolved=0,reserveSolved=0,bookmarked=0,revision=0;
+  for(const r of rows){
+    if(r.is_reserve){
+      if(r.status==='Solved')reserveSolved++;
+    }else{
+      if(r.status==='Solved'){
+        solved++;
+        if(r.section==='Pupil')pupilSolved++;
+        else if(r.section==='Specialist')specialistSolved++;
+        else if(r.section==='Expert')expertSolved++;
+      }else if(r.status==='Attempted')attempted++;
+    }
+    if(r.bookmarked)bookmarked++;
+    if(r.revision)revision++;
+  }
+  return {solved,attempted,pupilSolved,specialistSolved,expertSolved,reserveSolved,bookmarked,revision};
+}
+
+function cpPlatformCardHtml(plat){
+  const sheets=plat.sheets||[];
+  const total=sheets.reduce((acc,s)=>acc+(s.total_count||0),0);
+  const reserve=sheets.reduce((acc,s)=>acc+(s.reserve_count||0),0);
+  const solved=sheets.reduce((acc,s)=>acc+liveCpSheetStats(s).solved,0);
+  const pct=total?Math.round(100*solved/total):0;
+  const [logoKey,domain,abbr]=PLATFORMS[plat.name]||[plat.slug,'',plat.name.slice(0,2).toUpperCase()];
+  return `<article class="comp-card"><div class="comp-card-top"><div><span class="comp-badge">COMPETITIVE PROGRAMMING</span><div class="cp-plat-head"><img data-domain="${esc(domain)}" data-abbr="${esc(abbr)}" src="/logos/${esc(logoKey)}.svg" alt="${esc(plat.name)}" loading="lazy"><h3>${esc(plat.name)}</h3></div><p>${sheets.map(s=>esc(s.name)).join(' · ')}</p></div><span class="meta-chip">${sheets.length} ${sheets.length===1?'sheet':'sheets'}</span></div><p>${esc(plat.description)}</p><div class="comp-meta-row"><span class="meta-chip">${total} main problems</span>${reserve?`<span class="meta-chip">${reserve} reserve</span>`:''}<span class="meta-chip">1000–1800 Rated</span></div><div class="comp-prog-block"><div class="comp-prog-label"><span>Overall progress</span><strong>${solved} / ${total} (${pct}%)</strong></div><div class="meter"><i style="width:${pct}%"></i></div></div><button class="primary" data-open-cp-plat="${esc(plat.slug)}">Open ${esc(plat.name)} →</button></article>`;
+}
+
+function cpSheetCardHtml(plat,sh){
+  const st=liveCpSheetStats(sh);
+  const total=sh.total_count||1;
+  const pct=Math.round(100*st.solved/total);
+  const secCounts=new Map((sh.sections||[]).map(s=>[s.name,s.problem_count]));
+  const pupilTot=secCounts.get('Pupil')||0,specTot=secCounts.get('Specialist')||0,expTot=secCounts.get('Expert')||0;
+  return `<article class="comp-card"><div class="comp-card-top"><div><span class="comp-badge">${esc(plat.name.toUpperCase())} SHEET</span><h3>${esc(sh.name)}</h3><p>${esc(sh.subtitle)}</p></div><span class="meta-chip">${sh.total_count} main${sh.reserve_count?` · ${sh.reserve_count} reserve`:''}</span></div><p>${esc(sh.description)}</p><div class="comp-meta-row"><span class="meta-chip">Pupil: ${pupilTot}</span><span class="meta-chip">Specialist: ${specTot}</span><span class="meta-chip">Expert: ${expTot}</span>${sh.reserve_count?`<span class="meta-chip">Reserve: ${sh.reserve_count}</span>`:''}</div><div class="comp-prog-block"><div class="comp-prog-label"><span>Overall progress</span><strong>${st.solved} / ${sh.total_count} (${pct}%)</strong></div><div class="meter"><i style="width:${pct}%"></i></div><div class="comp-prog-label"><span>Pupil ${st.pupilSolved}/${pupilTot} · Spec ${st.specialistSolved}/${specTot}</span><span>Expert ${st.expertSolved}/${expTot}</span></div></div><button class="primary" data-open-cp-sheet="${esc(plat.slug)}/${esc(sh.slug)}">Open ${esc(sh.name)} →</button></article>`;
+}
+
+function bindCpPlatformCards(){
+  document.querySelectorAll('[data-open-cp-plat]').forEach(b=>b.onclick=()=>openCpPlatform(b.dataset.openCpPlat));
+}
+
+function cpPage(){
+  topActions();
+  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">COMPETITIVE PROGRAMMING</div><h1>Competitive Programming</h1><p>Rating-first competitive programming ladders and curated problem sheets.</p></div></div>${cpPlatforms.length?`<div class="comp-grid">${cpPlatforms.map(cpPlatformCardHtml).join('')}</div>`:'<div class="empty">No competitive programming platforms imported yet.</div>'}`;
+  bindCpPlatformCards();
+  hydrateLogos();
+}
+
+function cpPlatformPage(){
+  const plat=cpPlatforms.find(p=>p.slug===activeCpPlatform);
+  if(!plat){navigate('cp',false);return}
+  topActions();
+  const sheets=plat.sheets||[];
+  $('content').innerHTML=`<button class="comp-back" id="back-cp">← Back to Competitive Programming</button><div class="page-head"><div><div class="eyebrow">COMPETITIVE PROGRAMMING · ${esc(plat.name.toUpperCase())}</div><h1>${esc(plat.name)}</h1><p>${esc(plat.description)}</p></div></div>${sheets.length?`<div class="comp-grid">${sheets.map(sh=>cpSheetCardHtml(plat,sh)).join('')}</div>`:'<div class="empty">No sheets available for this platform yet.</div>'}`;
+  $('back-cp').onclick=()=>navigate('cp');
+  document.querySelectorAll('[data-open-cp-sheet]').forEach(b=>b.onclick=()=>{
+    const [pSlug,sSlug]=b.dataset.openCpSheet.split('/');
+    openCpSheet(pSlug,sSlug);
+  });
+}
+
+function cpProgressHtml(data){
+  const key=`${data.platform.slug}/${data.sheet.slug}`;
+  const main=data.problems.filter(p=>!p.is_reserve);
+  const countSolved=arr=>arr.filter(p=>getCpProgress(key,p.id).status==='Solved').length;
+  const ovS=countSolved(main);
+  const bar=(label,s,tot,sub)=>{
+    const pct=tot?Math.round(100*s/tot):0;
+    return `<div class="comp-prog-card"><div class="head"><small>${label}</small><strong>${s} / ${tot}</strong></div><div class="meter"><i style="width:${pct}%"></i></div><div class="sub">${pct}% complete · ${sub}</div></div>`;
+  };
+  const mainSections=(data.sections||[]).filter(s=>!s.is_reserve);
+  return `<div class="cp-progress-grid">${bar(`Overall (${data.platform.name})`,ovS,main.length,`${data.sheet.reserve_count||0} reserve excluded`)}${mainSections.map(sec=>{
+    const arr=main.filter(p=>p.section===sec.name);
+    const sub=sec.target_rating?`Target ${sec.target_rating} rating`:sec.track;
+    return bar(sec.name,countSolved(arr),arr.length,sub);
+  }).join('')}</div>`;
+}
+
+function cpRow(key,p){
+  const s=getCpProgress(key,p.id);
+  const url=safeUrl(p.url);
+  const isSolved=s.status==='Solved';
+  const statusClass=s.status==='Solved'?'is-solved':s.status==='Attempted'?'is-attempted':'';
+  const diffLabel=p.difficulty||LABEL[p.level]||p.level;
+  const modeCls=p.practice_mode==='Timed'?'timed':p.practice_mode==='Guided'?'guided':'';
+  const revealed=!p.hide_pattern_by_default||cpRevealed.has(p.id);
+  const subHtml=revealed
+    ?`<span>${esc(p.pattern)}${p.selection_role?` · ${esc(p.selection_role)}`:''}</span>${p.hide_pattern_by_default?`<button type="button" class="reveal-btn" data-cp-reveal="${esc(p.id)}">Hide pattern</button>`:''}`
+    :`<span>Pattern hidden for ${esc(p.practice_mode.toLowerCase())} practice</span><button type="button" class="reveal-btn" data-cp-reveal="${esc(p.id)}">Reveal pattern</button>`;
+  return `<div class="problem is-company" id="${esc(p.id)}"><button class="prob-check ${isSolved?'checked':''}" data-cp-check="${esc(p.id)}" aria-label="Mark ${esc(p.title)} as ${isSolved?'not started':'solved'}" aria-pressed="${isSolved}" ${pending.has(p.id)?'disabled':''}>${isSolved?CHECK_SVG:''}</button><div class="prob-col"><div class="prob-main"><a class="problem-name ${isSolved?'is-solved':''}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(p.title)}</a>${p.codeforces_id?`<span class="tag-cfid">CF ${esc(p.codeforces_id)}</span>`:''}<span class="tag-rating">${p.rating}</span>${p.is_reserve?'<span class="tag-reserve">Reserve</span>':`<span class="tag-mode ${modeCls}">${esc(p.practice_mode)}</span>`}<span class="level ${p.level.toLowerCase()}">${esc(diffLabel)}</span>${p.time_limit_minutes?`<span class="tag-time" title="Estimated solving time">⏱ ${p.time_limit_minutes}m</span>`:''}</div><div class="prob-sub">${subHtml}</div></div>${platformLinksHtml(p)}<select class="status ${statusClass}" data-cp-status="${esc(p.id)}" aria-label="Status for ${esc(p.title)}" ${pending.has(p.id)?'disabled':''}>${options(['Not started','Attempted','Solved'].map(x=>[x,x]),s.status)}</select><button class="act-btn ${s.revision?'rev-on':''}" data-cp-rev="${esc(p.id)}" title="${s.revision?'Remove revision mark':'Mark for revision'}" aria-label="${s.revision?'Remove revision mark':'Mark for revision'} ${esc(p.title)}" aria-pressed="${s.revision}" ${pending.has(p.id)?'disabled':''}>${REVISION_SVG}</button><button class="act-btn ${s.bookmarked?'saved':''}" data-cp-star="${esc(p.id)}" title="${s.bookmarked?'Remove bookmark':'Bookmark'}" aria-label="${s.bookmarked?'Remove bookmark':'Bookmark'} ${esc(p.title)}" aria-pressed="${s.bookmarked}" ${pending.has(p.id)?'disabled':''}>${s.bookmarked?BOOKMARK_FILLED_SVG:BOOKMARK_SVG}</button></div>`;
+}
+
+function cpSheetPage(){
+  const data=cpSheetCache.get(activeCpSheetKey);
+  if(!data){navigate('cp',false);return}
+  topActions();
+  const {platform,sheet:sh,sections,categories:cats,problems:probs}=data;
+  const tabDefs=sections.map(s=>({
+    name:s.name,
+    count:probs.filter(p=>p.section===s.name).length
+  }));
+  const srcHtml=sh.sources?.length
+    ?`<details class="oa-details"><summary>Sheet Methodology &amp; Sources (${sh.sources.length})</summary><div class="oa-list">${sh.sources.map(src=>`<div class="oa-item"><div><strong>${esc(src.name)}</strong><small>${esc(src.purpose)}</small></div><a class="plat-pill primary-link" href="${esc(safeUrl(src.url))}" target="_blank" rel="noopener noreferrer">Open source ↗</a></div>`).join('')}</div></details>`
+    :'';
+
+  $('content').innerHTML=`<button class="comp-back" id="back-cp-plat">← Back to ${esc(platform.name)}</button><div class="page-head"><div><div class="eyebrow">COMPETITIVE PROGRAMMING · ${esc(platform.name.toUpperCase())}</div><h1>${esc(sh.name)}</h1><p>${esc(sh.description)}</p></div></div><div id="cp-prog-host">${cpProgressHtml(data)}</div><div class="sec-tabs" role="tablist" aria-label="Sheet rank section">${tabDefs.map(t=>`<button type="button" class="sec-tab ${cpSection===t.name?'active':''}" data-cp-sec="${esc(t.name)}">${esc(t.name)} <span class="cnt">${t.count}</span></button>`).join('')}<button type="button" class="sec-tab ${cpSection==='All'?'active':''}" data-cp-sec="All">All <span class="cnt">${probs.length}</span></button></div><div class="filters"><input id="cp-search" type="search" placeholder="Search title, CF ID (e.g. 230A), pattern, or rating…" aria-label="Search Codeforces questions" value="${esc(cpFilters.query)}"><select id="cp-rating" aria-label="Rating band">${options([['all','All ratings'],...cats.map(c=>[c.id,c.name])],cpFilters.rating)}</select><select id="cp-diff" aria-label="Difficulty">${options([['all','All difficulties'],['Easy','Easy'],['Medium','Medium'],['Hard','Hard']],cpFilters.difficulty)}</select><select id="cp-mode" aria-label="Practice mode">${options([['all','All modes'],...CP_MODE_ORDER.map(m=>[m,m])],cpFilters.mode)}</select><select id="cp-status" aria-label="Status">${options([['all','All statuses'],['Not started','Not started'],['Attempted','Attempted'],['Solved','Solved'],['bookmarked','Bookmarked'],['revision','Marked for revision']],cpFilters.status)}</select><button id="cp-clear">Reset</button></div><div class="result-line" id="cp-result-count"></div><div id="cp-topics"></div>${srcHtml}<p class="note">${esc(sh.link_verification||sh.level_definition)}</p>`;
+
+  $('back-cp-plat').onclick=()=>openCpPlatform(platform.slug);
+  document.querySelectorAll('[data-cp-sec]').forEach(b=>b.onclick=()=>{
+    cpSection=b.dataset.cpSec;
+    cpExpanded.clear();
+    cpSheetPage();
+  });
+  const bind=(id,key,ev)=>$(id).addEventListener(ev,e=>{cpFilters[key]=e.target.value;drawCpTopics()});
+  bind('cp-search','query','input');bind('cp-rating','rating','change');
+  bind('cp-diff','difficulty','change');bind('cp-mode','mode','change');bind('cp-status','status','change');
+  $('cp-clear').onclick=()=>{cpFilters={query:'',rating:'all',difficulty:'all',mode:'all',status:'all'};cpExpanded.clear();cpSheetPage()};
+  drawCpTopics();
+}
+
+function drawCpTopics(){
+  const key=activeCpSheetKey;
+  const data=cpSheetCache.get(key);
+  if(!data)return;
+  const {categories:cats,problems:probs}=data;
+  const q=cpFilters.query.trim().toLowerCase();
+  const sectionProbs=cpSection==='All'?probs:probs.filter(p=>p.section===cpSection);
+
+  const matched=sectionProbs.filter(p=>{
+    const s=getCpProgress(key,p.id);
+    if(cpFilters.rating!=='all'&&String(p.category_id)!==cpFilters.rating)return false;
+    if(cpFilters.difficulty!=='all'&&p.difficulty!==cpFilters.difficulty)return false;
+    if(cpFilters.mode!=='all'&&p.practice_mode!==cpFilters.mode)return false;
+    if(cpFilters.status==='bookmarked'&&!s.bookmarked)return false;
+    else if(cpFilters.status==='revision'&&!s.revision)return false;
+    else if(!['all','bookmarked','revision'].includes(cpFilters.status)&&s.status!==cpFilters.status)return false;
+    if(q){
+      const catName=cats.find(c=>c.id===p.category_id)?.name||'';
+      const hay=[p.title,p.codeforces_id,p.pattern,catName,p.rating,p.practice_mode,p.selection_role,p.section].join(' ').toLowerCase();
+      if(!hay.includes(q))return false;
+    }
+    return true;
+  });
+
+  const forced=!!q||cpFilters.rating!=='all'||cpFilters.difficulty!=='all'||cpFilters.mode!=='all'||cpFilters.status!=='all';
+  const solvedMatched=matched.filter(p=>getCpProgress(key,p.id).status==='Solved').length;
+  $('cp-result-count').textContent=`${matched.length} questions in ${cpSection} · ${solvedMatched} solved`;
+
+  let html='';
+  for(const c of cats){
+    const list=matched.filter(p=>p.category_id===c.id);
+    if(!list.length)continue;
+    const allInCat=sectionProbs.filter(p=>p.category_id===c.id);
+    const solved=allInCat.filter(p=>getCpProgress(key,p.id).status==='Solved').length;
+    const pct=allInCat.length?(100*solved/allInCat.length):0;
+    const open=cpExpanded.has(c.id)||(forced&&!cpExpanded.has(-c.id));
+
+    let body='';
+    if(open){
+      body=`<div class="topic-body">${c.prerequisites?`<div class="prereq" style="padding-left:0">Guidance: ${esc(c.prerequisites)}</div>`:''}<div class="problem-box">${list.map(p=>cpRow(key,p)).join('')}</div></div>`;
+    }
+
+    html+=`<section class="topic"><button class="topic-toggle" data-cp-topic="${c.id}" aria-expanded="${open}"><span class="chev">${CHEVRON_SVG}</span><span class="topic-text"><strong>${esc(c.name)}</strong>${list.length!==allInCat.length?`<small>${list.length} matching</small>`:''}</span><span class="prog-wrap"><span class="prog-bar"><i style="width:${pct}%"></i></span><span class="prog-count">${solved} / ${allInCat.length}</span></span></button>${body}</section>`;
+  }
+
+  $('cp-topics').innerHTML=html||'<div class="empty">No matching questions in this section. Try resetting filters.</div>';
+  bindCpTopicEvents(key);
+}
+
+function bindCpTopicEvents(key){
+  document.querySelectorAll('[data-cp-topic]').forEach(b=>b.onclick=()=>{
+    const id=Number(b.dataset.cpTopic);
+    if(b.getAttribute('aria-expanded')==='true'){cpExpanded.delete(id);cpExpanded.add(-id)}
+    else{cpExpanded.delete(-id);cpExpanded.add(id)}
+    drawCpTopics();
+    document.querySelector(`[data-cp-topic="${id}"]`)?.focus({preventScroll:true});
+  });
+
+  document.querySelectorAll('[data-cp-reveal]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.cpReveal;
+    if(cpRevealed.has(id))cpRevealed.delete(id);
+    else cpRevealed.add(id);
+    drawCpTopics();
+  });
+
+  hydrateLogos();
+  document.querySelectorAll('[data-cp-check]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.cpCheck;
+    saveCpProgress(key,id,{status:getCpProgress(key,id).status==='Solved'?'Not started':'Solved'});
+  });
+  document.querySelectorAll('[data-cp-status]').forEach(s=>s.onchange=()=>saveCpProgress(key,s.dataset.cpStatus,{status:s.value}));
+  document.querySelectorAll('[data-cp-rev]').forEach(b=>b.onclick=()=>saveCpProgress(key,b.dataset.cpRev,{revision:!getCpProgress(key,b.dataset.cpRev).revision}));
+  document.querySelectorAll('[data-cp-star]').forEach(b=>b.onclick=()=>saveCpProgress(key,b.dataset.cpStar,{bookmarked:!getCpProgress(key,b.dataset.cpStar).bookmarked}));
+}
+
+async function saveCpProgress(key,id,patch){
+  if(pending.has(id))return;
+  const user=loadedUser;
+  const cached=cpSheetCache.get(key);
+  const existingRow=cpProgressAll.find(r=>r.problem_id===id);
+  const prev=cached?.progress.get(id)||(existingRow?{status:existingRow.status,bookmarked:existingRow.bookmarked,revision:existingRow.revision}:defaultCompProgress());
+  const next={...prev,...patch};
+  pending.add(id);
+  if(page==='cp-sheet')drawCpTopics();
+  try{
+    const saved=await api('cp-progress/'+id,{method:'PUT',body:JSON.stringify(next)});
+    if(loadedUser===user){
+      if(cached)cached.progress.set(id,saved);
+      const idx=cpProgressAll.findIndex(r=>r.problem_id===id);
+      if(idx!==-1)cpProgressAll[idx]={...cpProgressAll[idx],...saved};
+      else{
+        const prob=cached?.problems.find(p=>p.id===id);
+        if(prob){
+          const catName=cached.categories.find(c=>c.id===prob.category_id)?.name||'';
+          cpProgressAll.push({
+            ...prob,
+            platform_slug:cached.platform.slug,
+            platform_name:cached.platform.name,
+            sheet_slug:cached.sheet.slug,
+            sheet_name:cached.sheet.name,
+            category_name:catName,
+            ...saved
+          });
+        }
+      }
+      toast('Progress saved.');
+    }
+  }catch(e){if(loadedUser===user)toast(e.message)}
+  finally{
+    if(loadedUser===user){
+      pending.delete(id);
+      if(page==='cp-sheet'){
+        const host=$('cp-prog-host'),data=cpSheetCache.get(key);
+        if(host&&data)host.innerHTML=cpProgressHtml(data);
+        drawCpTopics();
+      }else if(page==='saved'){
+        savedPage();
+      }else if(page==='cp'||page==='cp-platform'||page==='home'){
+        render();
+      }
+    }
+  }
+}
+
 /* ---------------- Saved & Revision Page ---------------- */
 function savedPage(){
   topActions();
   const masterSaved=problems.filter(p=>getProgress(p.id).bookmarked);
   const compSaved=companyProgressAll.filter(r=>r.bookmarked||r.revision);
+  const cpSaved=cpProgressAll.filter(r=>r.bookmarked||r.revision);
+  const filterTab=arr=>savedTab==='all'?arr:savedTab==='bookmarked'?arr.filter(r=>r.bookmarked):arr.filter(r=>r.revision);
   const showMaster=savedTab!=='revision';
-  const showComp=savedTab==='all'
-    ?compSaved
-    :savedTab==='bookmarked'
-      ?compSaved.filter(r=>r.bookmarked)
-      :compSaved.filter(r=>r.revision);
+  const showComp=filterTab(compSaved);
+  const showCp=filterTab(cpSaved);
 
   const masterHtml=showMaster&&masterSaved.length
-    ?`<h2 class="section-title">Master Sheet Bookmarks (${masterSaved.length})</h2><div class="problem-box">${masterSaved.map(row).join('')}</div>`
+    ?`<h2 class="section-title">DSA Master Sheet Bookmarks (${masterSaved.length})</h2><div class="problem-box">${masterSaved.map(row).join('')}</div>`
     :'';
 
   const compHtml=showComp.length
@@ -729,7 +1680,20 @@ function savedPage(){
     }).join('')}</div>`
     :'';
 
-  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">YOUR REVISION SPACE</div><h1>Saved &amp; Revision</h1><p>Revisit bookmarked questions and company problems marked for revision.</p></div></div><div class="sec-tabs"><button type="button" class="sec-tab ${savedTab==='all'?'active':''}" data-sv-tab="all">All <span class="cnt">${masterSaved.length+compSaved.length}</span></button><button type="button" class="sec-tab ${savedTab==='bookmarked'?'active':''}" data-sv-tab="bookmarked">Bookmarked <span class="cnt">${masterSaved.length+compSaved.filter(r=>r.bookmarked).length}</span></button><button type="button" class="sec-tab ${savedTab==='revision'?'active':''}" data-sv-tab="revision">Revision <span class="cnt">${compSaved.filter(r=>r.revision).length}</span></button></div>${masterHtml}${compHtml}${!masterHtml&&!compHtml?'<div class="empty">No saved or revision-marked problems yet.</div>':''}`;
+  const cpHtml=showCp.length
+    ?`<h2 class="section-title">Competitive Programming Bookmarks &amp; Revision (${showCp.length})</h2><div class="problem-box">${showCp.map(r=>{
+      const url=safeUrl(r.url),isSolved=r.status==='Solved';
+      const key=`${r.platform_slug}/${r.sheet_slug}`;
+      const statusClass=r.status==='Solved'?'is-solved':r.status==='Attempted'?'is-attempted':'';
+      return `<div class="problem is-company" id="saved-cp-${esc(r.problem_id)}"><button class="prob-check ${isSolved?'checked':''}" data-sv-cp-check="${esc(r.problem_id)}" data-sv-cp-key="${esc(key)}" aria-pressed="${isSolved}" ${pending.has(r.problem_id)?'disabled':''}>${isSolved?CHECK_SVG:''}</button><div class="prob-col"><div class="prob-main"><a class="problem-name ${isSolved?'is-solved':''}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a>${r.codeforces_id?`<span class="tag-cfid">CF ${esc(r.codeforces_id)}</span>`:''}<span class="tag-rating">${r.rating}</span><span class="tag-core">${esc(r.platform_name)} · ${esc(r.section)}</span><span class="level ${r.level.toLowerCase()}">${esc(r.difficulty||LABEL[r.level])}</span></div><div class="prob-sub"><span>${esc(r.sheet_name)} · ${esc(r.category_name)} · ${esc(r.pattern)}</span></div></div>${platformLinksHtml(r)}<select class="status ${statusClass}" data-sv-cp-status="${esc(r.problem_id)}" data-sv-cp-key="${esc(key)}" ${pending.has(r.problem_id)?'disabled':''}>${options(['Not started','Attempted','Solved'].map(x=>[x,x]),r.status)}</select><button class="act-btn ${r.revision?'rev-on':''}" data-sv-cp-rev="${esc(r.problem_id)}" data-sv-cp-key="${esc(key)}" title="${r.revision?'Remove revision mark':'Mark for revision'}" ${pending.has(r.problem_id)?'disabled':''}>${REVISION_SVG}</button><button class="act-btn ${r.bookmarked?'saved':''}" data-sv-cp-star="${esc(r.problem_id)}" data-sv-cp-key="${esc(key)}" title="${r.bookmarked?'Remove bookmark':'Bookmark'}" ${pending.has(r.problem_id)?'disabled':''}>${r.bookmarked?BOOKMARK_FILLED_SVG:BOOKMARK_SVG}</button></div>`;
+    }).join('')}</div>`
+    :'';
+
+  const allCount=masterSaved.length+compSaved.length+cpSaved.length;
+  const bmCount=masterSaved.length+compSaved.filter(r=>r.bookmarked).length+cpSaved.filter(r=>r.bookmarked).length;
+  const revCount=compSaved.filter(r=>r.revision).length+cpSaved.filter(r=>r.revision).length;
+
+  $('content').innerHTML=`<div class="page-head"><div><div class="eyebrow">YOUR REVISION SPACE</div><h1>Saved &amp; Revision</h1><p>Revisit bookmarked questions and problems marked for revision.</p></div></div><div class="sec-tabs"><button type="button" class="sec-tab ${savedTab==='all'?'active':''}" data-sv-tab="all">All <span class="cnt">${allCount}</span></button><button type="button" class="sec-tab ${savedTab==='bookmarked'?'active':''}" data-sv-tab="bookmarked">Bookmarked <span class="cnt">${bmCount}</span></button><button type="button" class="sec-tab ${savedTab==='revision'?'active':''}" data-sv-tab="revision">Revision <span class="cnt">${revCount}</span></button></div>${masterHtml}${compHtml}${cpHtml}${!masterHtml&&!compHtml&&!cpHtml?'<div class="empty">No saved or revision-marked problems yet.</div>':''}`;
 
   document.querySelectorAll('[data-sv-tab]').forEach(b=>b.onclick=()=>{savedTab=b.dataset.svTab;savedPage()});
   hydrateLogos();
@@ -756,13 +1720,37 @@ function savedPage(){
     const cur=findRow(b.dataset.svStar);
     updateSavedComp(b.dataset.svSlug,b.dataset.svStar,{bookmarked:!cur.bookmarked});
   });
+
+  const findCpRow=id=>cpProgressAll.find(r=>r.problem_id===id)||{status:'Not started',bookmarked:false,revision:false};
+  const updateSavedCp=async(key,id,patch)=>{
+    const cur=findCpRow(id);
+    const next={status:cur.status,bookmarked:cur.bookmarked,revision:cur.revision,...patch};
+    await saveCpProgress(key,id,next);
+  };
+  document.querySelectorAll('[data-sv-cp-check]').forEach(b=>b.onclick=()=>{
+    const cur=findCpRow(b.dataset.svCpCheck);
+    updateSavedCp(b.dataset.svCpKey,b.dataset.svCpCheck,{status:cur.status==='Solved'?'Not started':'Solved'});
+  });
+  document.querySelectorAll('[data-sv-cp-status]').forEach(s=>s.onchange=()=>updateSavedCp(s.dataset.svCpKey,s.dataset.svCpStatus,{status:s.value}));
+  document.querySelectorAll('[data-sv-cp-rev]').forEach(b=>b.onclick=()=>{
+    const cur=findCpRow(b.dataset.svCpRev);
+    updateSavedCp(b.dataset.svCpKey,b.dataset.svCpRev,{revision:!cur.revision});
+  });
+  document.querySelectorAll('[data-sv-cp-star]').forEach(b=>b.onclick=()=>{
+    const cur=findCpRow(b.dataset.svCpStar);
+    updateSavedCp(b.dataset.svCpKey,b.dataset.svCpStar,{bookmarked:!cur.bookmarked});
+  });
 }
 
 function render(){
   sidebar();
   if(page==='home')home();
+  else if(page==='profile')profilePage();
   else if(page==='companies')companiesPage();
   else if(page==='company')companyPage();
+  else if(page==='cp')cpPage();
+  else if(page==='cp-platform')cpPlatformPage();
+  else if(page==='cp-sheet')cpSheetPage();
   else if(page==='saved')savedPage();
   else sheet();
 }

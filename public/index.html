@@ -1,48 +1,22 @@
-<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0e0e10"><title>DevBytix — DSA Mastery 566</title><link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css"></head><body>
+<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1a1a1a"><title>DevBytix — Problems &amp; Coding Roadmap</title><link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css"></head><body>
 <div id="toast" role="status" aria-live="polite"></div>
 <main id="loading" class="center"><img src="/mark.svg" width="44" alt=""><h2>Dev<span>Bytix</span></h2><p id="loading-text">Preparing your workspace…</p><button id="retry" hidden>Try again</button></main>
 <main id="auth" class="auth-layout" hidden>
-  <section class="auth-story">
-    <div class="auth-top-row">
-      <a class="brand" href="/"><img src="/mark.svg" alt=""> Dev<span>Bytix</span></a>
-      <span class="auth-pill">CLOUDFLARE D1 · SYNCED</span>
-    </div>
-    <div class="auth-hero">
-      <div class="eyebrow light">STRUCTURED DSA ROADMAP</div>
-      <h1>One pattern.<br>One problem.<br><em>Real mastery.</em></h1>
-      <p>Master data structures and algorithms with a curated 566-problem sheet organized by topic, pattern, and skill level.</p>
-      <div class="auth-preview" aria-hidden="true">
-        <div class="ap-head">
-          <span class="ap-title">⌄ Arrays</span>
-          <span class="ap-prog"><i><u></u></i><small>6 / 24</small></span>
-        </div>
-        <div class="ap-tree">
-          <div class="ap-pat">⌄ Subarray and sequence</div>
-          <div class="ap-box">
-            <div class="ap-row"><span class="ap-chk done">✓</span><span class="ap-name">Best Time to Buy and Sell Stock</span><span class="ap-tag core">Core</span><span class="ap-tag med">Medium</span></div>
-            <div class="ap-row"><span class="ap-chk"></span><span class="ap-name">Maximum Subarray</span><span class="ap-tag core">Core</span><span class="ap-tag med">Medium</span></div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="auth-numbers">
-      <div><strong>566</strong><span>Curated problems</span></div>
-      <div><strong>31</strong><span>Core topics</span></div>
-      <div><strong>5</strong><span>Skill levels</span></div>
-    </div>
-  </section>
-  <section class="auth-main">
+  <section class="auth-card-wrap">
     <div class="auth-card">
+      <div class="auth-brand-row">
+        <a class="brand" href="/"><img src="/mark.svg" alt=""><strong>Dev<span>Bytix</span></strong></a>
+        <span class="auth-pill">566 DSA · 300 CF · 179 OA</span>
+      </div>
       <div class="auth-tabs" id="auth-tabs" role="tablist" aria-label="Authentication mode">
         <button type="button" class="auth-tab active" data-auth-tab="signin" role="tab" aria-selected="true">Sign in</button>
         <button type="button" class="auth-tab" data-auth-tab="signup" role="tab" aria-selected="false">Create account</button>
       </div>
       <h2 id="auth-title">Welcome back</h2>
-      <p id="auth-subtitle">Sign in to your DevBytix account to continue.</p>
-      <button id="google" type="button" class="google"><img src="/google.svg" alt=""> Continue with Google</button>
-      <div class="or"><span>or continue with email</span></div>
+      <p id="auth-subtitle">Sign in with your username or email to continue.</p>
       <form id="auth-form">
-        <label>Email address<input id="email" type="email" autocomplete="email" required placeholder="you@example.com"></label>
+        <label id="username-label" hidden>Username<input id="username" type="text" autocomplete="username" minlength="3" maxlength="30" placeholder="e.g. saurabh07"></label>
+        <label id="email-label"><span id="email-label-text">Username or email</span><input id="email" type="text" autocomplete="username" required placeholder="username or you@example.com"></label>
         <label id="password-label">Password
           <div class="pass-wrap">
             <input id="password" type="password" autocomplete="current-password" required minlength="8" placeholder="At least 8 characters">
@@ -57,8 +31,86 @@
       <p id="auth-message" role="status"></p>
       <p class="switch" id="auth-switch-row"><span id="switch-copy">New to DevBytix?</span> <button type="button" id="switch" class="text-button">Create an account</button></p>
       <div class="auth-foot">Encrypted sessions · Progress synced across devices</div>
+      <button type="button" id="auth-explore" class="text-button auth-back-btn">← Continue exploring without signing in</button>
     </div>
   </section>
 </main>
-<div id="workspace" hidden><aside class="sidebar"><a class="brand" href="#home"><img src="/mark.svg" alt=""> Dev<span>Bytix</span></a><div class="nav-label">WORKSPACE</div><nav><button data-page="home" class="nav active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-5h4v5h5V9.5"/></svg> Overview</button><button data-page="sheet" class="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg> Master sheet</button><button data-page="companies" class="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/></svg> Company Wise</button><button data-page="saved" class="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg> Saved &amp; Revision</button></nav><div class="side-bottom"><div class="side-progress"><span>OVERALL PROGRESS</span><strong id="side-count">0 / 566 solved</strong><div class="meter"><i id="side-bar"></i></div><small id="side-pct">0% complete</small></div><button id="theme" class="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg> Toggle theme</button><button id="signout" class="nav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg> Sign out</button></div></aside><div class="main"><header class="top"><button id="menu" aria-label="Toggle menu">☰</button><div id="breadcrumb">Workspace / Overview</div><div class="top-actions" id="top-actions"></div><div class="profile"><div id="avatar">U</div><span id="profile-email"></span></div></header><div class="content" id="content"></div><footer>DevBytix · Curated pattern roadmap · Powered by Cloudflare D1</footer></div></div>
+<div id="workspace" hidden>
+  <header class="lc-nav">
+    <div class="lc-nav-inner">
+      <div class="lc-nav-left">
+        <button id="menu" class="lc-menu-btn" aria-label="Toggle menu">☰</button>
+        <a class="brand" href="/"><img src="/mark.svg" alt=""><strong>Dev<span>Bytix</span></strong></a>
+        <nav class="lc-links" id="lc-links" aria-label="Primary navigation">
+          <button data-page="home" class="nav active">Explore</button>
+          <button data-page="sheet" class="nav">Problems</button>
+          <button data-page="master-sheet" class="nav">Master DSA Sheet</button>
+          <button data-page="companies" class="nav">Company Wise</button>
+          <button data-page="cp" class="nav">Competitive Programming</button>
+        </nav>
+      </div>
+      <div class="lc-nav-right">
+        <div class="top-actions" id="top-actions"></div>
+        <button id="theme" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg></button>
+        <div id="guest-auth" class="guest-auth" hidden>
+          <button type="button" class="btn-secondary guest-btn" id="nav-signin">Sign in</button>
+          <button type="button" class="primary guest-btn" id="nav-signup">Register</button>
+        </div>
+        <div class="profile-wrap" id="profile-wrap">
+          <button type="button" class="profile" id="profile-btn" aria-haspopup="menu" aria-expanded="false">
+            <div id="avatar">U</div>
+            <span id="profile-email"></span>
+            <svg class="profile-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="profile-menu" id="profile-menu" role="menu" hidden>
+            <div class="pm-head"><strong id="pm-name">Learner</strong><small id="pm-email"></small></div>
+            <button type="button" class="pm-item" id="menu-profile" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> View Profile</button>
+            <button type="button" class="pm-item" id="menu-saved" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg> Saved &amp; Revision</button>
+            <div class="pm-sep"></div>
+            <button type="button" class="pm-item danger" id="menu-signout" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg> Sign out</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div class="lc-subbar"><div class="lc-subbar-inner"><div id="breadcrumb">Explore</div></div></div>
+  <main class="main"><div class="content" id="content"></div></main>
+  <footer class="lc-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="/"><img src="/mark.svg" alt=""><strong>Dev<span>Bytix</span></strong></a>
+        <p>Curated DSA Master Sheet, Company Wise OA &amp; Competitive Programming Roadmap. Built by <strong>Saurabh Kumar</strong>.</p>
+      </div>
+      <div class="footer-right">
+        <div class="footer-links">
+          <a class="footer-link" href="https://www.linkedin.com/in/saurabhkumarpro/" target="_blank" rel="noopener noreferrer" aria-label="Saurabh Kumar on LinkedIn">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77Z"/></svg>
+            <span>LinkedIn</span>
+          </a>
+          <a class="footer-link" href="https://github.com/saurabh0772" target="_blank" rel="noopener noreferrer" aria-label="Saurabh Kumar on GitHub">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2A10 10 0 0 0 2 12c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.87 1.52 2.34 1.07 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.92 0-1.11.38-2 1.03-2.71-.1-.25-.45-1.29.1-2.64 0 0 .84-.27 2.75 1.02.79-.22 1.65-.33 2.5-.33.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.35.2 2.39.1 2.64.65.71 1.03 1.6 1.03 2.71 0 3.82-2.34 4.66-4.57 4.91.36.31.69.92.69 1.85V21c0 .27.16.59.67.5C19.14 20.16 22 16.42 22 12A10 10 0 0 0 12 2Z"/></svg>
+            <span>GitHub</span>
+          </a>
+          <a class="footer-link" href="https://www.instagram.com/_saurabh0772/" target="_blank" rel="noopener noreferrer" aria-label="Saurabh Kumar on Instagram">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7.8 2h8.4C19.4 2 22 4.6 22 7.8v8.4a5.8 5.8 0 0 1-5.8 5.8H7.8C4.6 22 2 19.4 2 16.2V7.8A5.8 5.8 0 0 1 7.8 2m-.2 2A3.6 3.6 0 0 0 4 7.6v8.8C4 18.39 5.61 20 7.6 20h8.8a3.6 3.6 0 0 0 3.6-3.6V7.6C20 5.61 18.39 4 16.4 4H7.6m9.65 1.5a1.25 1.25 0 0 1 1.25 1.25A1.25 1.25 0 0 1 17.25 8 1.25 1.25 0 0 1 16 6.75a1.25 1.25 0 0 1 1.25-1.25M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3Z"/></svg>
+            <span>Instagram</span>
+          </a>
+        </div>
+        <div class="footer-copy">© 2026 Saurabh Kumar · DevBytix · Powered by Cloudflare D1</div>
+      </div>
+    </div>
+  </footer>
+</div>
+<div id="signin-gate" class="gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="gate-title" hidden>
+  <div class="gate-modal">
+    <div class="gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+    <h3 id="gate-title">Please sign in</h3>
+    <p id="gate-desc">Please sign in or create an account to open questions, view sheets, and track your progress.</p>
+    <div class="gate-actions">
+      <button type="button" class="primary" id="gate-signin">Sign in</button>
+      <button type="button" class="btn-secondary" id="gate-signup">Create account</button>
+    </div>
+    <button type="button" class="text-button gate-close" id="gate-close">Continue exploring</button>
+  </div>
+</div>
 <script type="module" src="/app.js"></script></body></html>

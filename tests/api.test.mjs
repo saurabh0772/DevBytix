@@ -6,6 +6,7 @@ import worker from '../src/worker.mjs';
 
 const data = JSON.parse(fs.readFileSync(new URL('../data/master-sheet.json', import.meta.url), 'utf8'));
 const infosysData = JSON.parse(fs.readFileSync(new URL('../data/infosys-sheet.json', import.meta.url), 'utf8'));
+const cfData = JSON.parse(fs.readFileSync(new URL('../data/codeforces-sheet-data.json', import.meta.url), 'utf8'));
 const setupSql = fs.readFileSync(new URL('../sql/setup.sql', import.meta.url), 'utf8');
 
 function createD1Adapter(seed = true) {
@@ -73,6 +74,17 @@ test('config, D1 binding gate, and authentication gate', async () => {
 
   assert.equal((await worker.fetch(req('catalog'), env)).status, 401);
   assert.equal((await worker.fetch(req('catalog', 'GET', undefined, 'dsa_session=bad-token'), env)).status, 401);
+  assert.equal((await worker.fetch(req('companies/infosys'), env)).status, 401);
+  assert.equal((await worker.fetch(req('cp/codeforces/newbie-to-expert'), env)).status, 401);
+
+  const exploreRes = await worker.fetch(req('explore'), env);
+  assert.equal(exploreRes.status, 200);
+  const explore = await exploreRes.json();
+  assert.equal(explore.totalProblems, 566);
+  assert.equal(explore.categories.length, 31);
+  assert.equal(explore.companies.length, 1);
+  assert.equal(explore.cpPlatforms.length, 1);
+  assert.equal(explore.problems, undefined);
 
   const csrf = await worker.fetch(req('auth/signin', 'POST', { email: 'a@b.com', password: 'password123' }, null, {
     Origin: 'https://evil.example'
@@ -80,26 +92,38 @@ test('config, D1 binding gate, and authentication gate', async () => {
   assert.equal(csrf.status, 403);
 });
 
-test('D1 signup, signin, session, and signout flow', async () => {
+test('D1 signup, signin (username or email), session, and signout flow', async () => {
   const env = { DB: createD1Adapter() };
 
-  const badPass = await worker.fetch(req('auth/signup', 'POST', { email: 'user@example.com', password: 'short' }), env);
+  const missingUsername = await worker.fetch(req('auth/signup', 'POST', { email: 'user@example.com', password: 'password123' }), env);
+  assert.equal(missingUsername.status, 400);
+
+  const badUsername = await worker.fetch(req('auth/signup', 'POST', { username: 'a@b', email: 'user@example.com', password: 'password123' }), env);
+  assert.equal(badUsername.status, 400);
+
+  const badPass = await worker.fetch(req('auth/signup', 'POST', { username: 'user_one', email: 'user@example.com', password: 'short' }), env);
   assert.equal(badPass.status, 400);
 
-  const signup = await worker.fetch(req('auth/signup', 'POST', { email: 'User@Example.com', password: 'password123' }), env);
+  const signup = await worker.fetch(req('auth/signup', 'POST', { username: 'User_One', email: 'User@Example.com', password: 'password123' }), env);
   assert.equal(signup.status, 201);
   const signupBody = await signup.json();
   assert.equal(signupBody.user.email, 'user@example.com');
+  assert.equal(signupBody.user.username, 'user_one');
   const cookie = cookieFrom(signup);
   assert.ok(cookie?.startsWith('dsa_session='));
 
-  const dup = await worker.fetch(req('auth/signup', 'POST', { email: 'user@example.com', password: 'password123' }), env);
-  assert.equal(dup.status, 409);
+  const dupEmail = await worker.fetch(req('auth/signup', 'POST', { username: 'other_user', email: 'user@example.com', password: 'password123' }), env);
+  assert.equal(dupEmail.status, 409);
+
+  const dupUser = await worker.fetch(req('auth/signup', 'POST', { username: 'user_one', email: 'other@example.com', password: 'password123' }), env);
+  assert.equal(dupUser.status, 409);
 
   const sess = await worker.fetch(req('auth/session', 'GET', undefined, cookie), env);
-  assert.equal((await sess.json()).user.email, 'user@example.com');
+  const sessJson = await sess.json();
+  assert.equal(sessJson.user.email, 'user@example.com');
+  assert.equal(sessJson.user.username, 'user_one');
 
-  const wrongPass = await worker.fetch(req('auth/signin', 'POST', { email: 'user@example.com', password: 'wrongpassword' }), env);
+  const wrongPass = await worker.fetch(req('auth/signin', 'POST', { identifier: 'user_one', password: 'wrongpassword' }), env);
   assert.equal(wrongPass.status, 401);
 
   const signout = await worker.fetch(req('auth/signout', 'POST', {}, cookie), env);
@@ -108,17 +132,46 @@ test('D1 signup, signin, session, and signout flow', async () => {
   const afterSignout = await worker.fetch(req('auth/session', 'GET', undefined, cookie), env);
   assert.equal((await afterSignout.json()).user, null);
 
-  const signin = await worker.fetch(req('auth/signin', 'POST', { email: 'user@example.com', password: 'password123' }), env);
+  const signinByUsername = await worker.fetch(req('auth/signin', 'POST', { identifier: 'User_One', password: 'password123' }), env);
+  assert.equal(signinByUsername.status, 200);
+  assert.ok(cookieFrom(signinByUsername)?.startsWith('dsa_session='));
+
+  const signinByEmail = await worker.fetch(req('auth/signin', 'POST', { identifier: 'user@example.com', password: 'password123' }), env);
+  assert.equal(signinByEmail.status, 200);
+  assert.ok(cookieFrom(signinByEmail)?.startsWith('dsa_session='));
+});
+
+test('legacy dsa_users table without username column auto-migrates and allows signup/signin', async () => {
+  const db = createD1Adapter(false);
+  db.sqlite.exec(`
+    create table dsa_users (
+      id text primary key,
+      email text unique not null,
+      password_hash text,
+      google_sub text unique,
+      created_at text not null default (datetime('now'))
+    );
+    create table dsa_sessions (
+      token_hash text primary key,
+      user_id text not null references dsa_users(id) on delete cascade,
+      expires_at text not null,
+      created_at text not null default (datetime('now'))
+    );
+  `);
+  const env = { DB: db };
+  const signup = await worker.fetch(req('auth/signup', 'POST', { username: 'migrated_u', email: 'mig@example.com', password: 'password123' }), env);
+  assert.equal(signup.status, 201);
+  const signin = await worker.fetch(req('auth/signin', 'POST', { identifier: 'migrated_u', password: 'password123' }), env);
   assert.equal(signin.status, 200);
-  assert.ok(cookieFrom(signin)?.startsWith('dsa_session='));
+  assert.equal((await signin.json()).user.username, 'migrated_u');
 });
 
 test('D1 catalog, progress validation, and per-user isolation', async () => {
   const env = { DB: createD1Adapter() };
 
-  const u1 = await worker.fetch(req('auth/signup', 'POST', { email: 'alice@example.com', password: 'password123' }), env);
+  const u1 = await worker.fetch(req('auth/signup', 'POST', { username: 'alice_dev', email: 'alice@example.com', password: 'password123' }), env);
   const c1 = cookieFrom(u1);
-  const u2 = await worker.fetch(req('auth/signup', 'POST', { email: 'bob@example.com', password: 'password123' }), env);
+  const u2 = await worker.fetch(req('auth/signup', 'POST', { username: 'bob_dev', email: 'bob@example.com', password: 'password123' }), env);
   const c2 = cookieFrom(u2);
 
   const catRes = await worker.fetch(req('catalog', 'GET', undefined, c1), env);
@@ -203,9 +256,9 @@ test('Company Wise Preparation APIs, revision marking, isolation, and idempotent
   const db = createD1Adapter();
   const env = { DB: db };
 
-  const u1 = await worker.fetch(req('auth/signup', 'POST', { email: 'c1@example.com', password: 'password123' }), env);
+  const u1 = await worker.fetch(req('auth/signup', 'POST', { username: 'comp_u1', email: 'c1@example.com', password: 'password123' }), env);
   const c1 = cookieFrom(u1);
-  const u2 = await worker.fetch(req('auth/signup', 'POST', { email: 'c2@example.com', password: 'password123' }), env);
+  const u2 = await worker.fetch(req('auth/signup', 'POST', { username: 'comp_u2', email: 'c2@example.com', password: 'password123' }), env);
   const c2 = cookieFrom(u2);
 
   // Save master-sheet progress first to verify it is preserved
@@ -271,4 +324,98 @@ test('Company Wise Preparation APIs, revision marking, isolation, and idempotent
   assert.equal(compAfter.length, 1);
   assert.equal(compAfter[0].problem_id, 'INFOSYS-0001');
   assert.equal(compAfter[0].revision, true);
+});
+
+test('codeforces dataset integrity: 300 main + 61 reserve unique IDs, 9 rating bands, HTTPS links', () => {
+  assert.equal(cfData.problems.length, 300);
+  assert.equal(cfData.reserveProblems.length, 61);
+  assert.equal(cfData.categories.length, 9);
+  const all = [...cfData.problems, ...cfData.reserveProblems];
+  assert.equal(new Set(all.map(p => p.id)).size, 361);
+  assert.equal(cfData.problems.filter(p => p.section === 'Pupil').length, 80);
+  assert.equal(cfData.problems.filter(p => p.section === 'Specialist').length, 100);
+  assert.equal(cfData.problems.filter(p => p.section === 'Expert').length, 120);
+  for (const p of all) {
+    assert.equal(new URL(p.url).protocol, 'https:');
+    assert.ok(Array.isArray(p.links) && p.links.length >= 1);
+    for (const l of p.links) assert.equal(new URL(l.url).protocol, 'https:');
+  }
+});
+
+test('Competitive Programming Codeforces NewBie to Expert Sheet APIs, progress & isolation', async () => {
+  const db = createD1Adapter();
+  const env = { DB: db };
+
+  const u1 = await worker.fetch(req('auth/signup', 'POST', { username: 'cp_u1', email: 'cp1@example.com', password: 'password123' }), env);
+  const c1 = cookieFrom(u1);
+  const u2 = await worker.fetch(req('auth/signup', 'POST', { username: 'cp_u2', email: 'cp2@example.com', password: 'password123' }), env);
+  const c2 = cookieFrom(u2);
+
+  // List CP platforms & sheets
+  const listRes = await worker.fetch(req('cp', 'GET', undefined, c1), env);
+  assert.equal(listRes.status, 200);
+  const listBody = await listRes.json();
+  assert.equal(listBody.platforms.length, 1);
+  assert.equal(listBody.platforms[0].slug, 'codeforces');
+  assert.equal(listBody.platforms[0].name, 'Codeforces');
+  assert.equal(listBody.platforms[0].sheets.length, 1);
+  assert.equal(listBody.platforms[0].sheets[0].slug, 'newbie-to-expert');
+  assert.equal(listBody.platforms[0].sheets[0].name, 'NewBie to Expert Sheet');
+  assert.equal(listBody.platforms[0].sheets[0].total_count, 300);
+  assert.equal(listBody.platforms[0].sheets[0].reserve_count, 61);
+
+  // Unknown platform or sheet returns 404
+  assert.equal((await worker.fetch(req('cp/unknown/newbie-to-expert', 'GET', undefined, c1), env)).status, 404);
+  assert.equal((await worker.fetch(req('cp/codeforces/unknown', 'GET', undefined, c1), env)).status, 404);
+
+  // Fetch NewBie to Expert Sheet
+  const sheetRes = await worker.fetch(req('cp/codeforces/newbie-to-expert', 'GET', undefined, c1), env);
+  assert.equal(sheetRes.status, 200);
+  const sheetBody = await sheetRes.json();
+  assert.equal(sheetBody.categories.length, 9);
+  assert.equal(sheetBody.sections.length, 4);
+  assert.equal(sheetBody.problems.length, 361);
+  assert.equal(sheetBody.problems[0].id, 'CF-230A');
+  assert.equal(sheetBody.problems[0].rating, 1000);
+
+  // Validation and 404
+  assert.equal((await worker.fetch(req('cp-progress/CF-230A', 'PUT', { status: 'bad', bookmarked: false, revision: false }, c1), env)).status, 400);
+  assert.equal((await worker.fetch(req('cp-progress/CF-999999Z', 'PUT', { status: 'Solved', bookmarked: false, revision: false }, c1), env)).status, 404);
+
+  // Save main problem and reserve problem progress
+  const p1Res = await worker.fetch(
+    req('cp-progress/CF-230A', 'PUT', { status: 'Solved', bookmarked: true, revision: true }, c1),
+    env
+  );
+  assert.equal(p1Res.status, 200);
+  assert.deepEqual(await p1Res.json(), {
+    problem_id: 'CF-230A',
+    status: 'Solved',
+    bookmarked: true,
+    revision: true
+  });
+
+  const reserveId = cfData.reserveProblems[0].id;
+  const p2Res = await worker.fetch(
+    req(`cp-progress/${reserveId}`, 'PUT', { status: 'Solved', bookmarked: false, revision: false }, c1),
+    env
+  );
+  assert.equal(p2Res.status, 200);
+
+  // Verify summary stats exclude reserve from main solved count while tracking reserveSolved
+  const listAfter = await (await worker.fetch(req('cp', 'GET', undefined, c1), env)).json();
+  const st = listAfter.platforms[0].sheets[0].stats;
+  assert.equal(st.solved, 1);
+  assert.equal(st.pupilSolved, 1);
+  assert.equal(st.reserveSolved, 1);
+  assert.equal(st.revision, 1);
+  assert.equal(st.bookmarked, 1);
+
+  // User isolation & idempotent SQL re-run
+  assert.deepEqual(await (await worker.fetch(req('cp-progress', 'GET', undefined, c2), env)).json(), []);
+  db.sqlite.exec(setupSql);
+  const cpAfter = await (await worker.fetch(req('cp-progress', 'GET', undefined, c1), env)).json();
+  assert.equal(cpAfter.length, 2);
+  assert.equal(cpAfter[0].problem_id, 'CF-230A');
+  assert.equal(cpAfter[0].revision, true);
 });

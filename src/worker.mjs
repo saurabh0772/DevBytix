@@ -89,6 +89,27 @@ function makeCookie(name, value, url, maxAge) {
   return parts.join('; ');
 }
 
+const USERNAME_RE = /^[a-z0-9_.-]{3,30}$/;
+const checkedUserSchemas = new WeakSet();
+
+async function ensureUserSchema(db) {
+  if (checkedUserSchemas.has(db)) return;
+  const info = await db.prepare('PRAGMA table_info(dsa_users)').all();
+  const hasUsername = (info.results || []).some(col => col.name === 'username');
+  if (!hasUsername) {
+    await db.prepare('ALTER TABLE dsa_users ADD COLUMN username text').run();
+    await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_dsa_users_username ON dsa_users(username)').run();
+  }
+  checkedUserSchemas.add(db);
+}
+
+function normalizeUsername(raw) {
+  if (typeof raw !== 'string') return null;
+  const username = raw.trim().toLowerCase();
+  if (!USERNAME_RE.test(username)) return null;
+  return username;
+}
+
 function normalizeEmail(raw) {
   if (typeof raw !== 'string') return null;
   const email = raw.trim().toLowerCase();
@@ -98,6 +119,39 @@ function normalizeEmail(raw) {
 
 function validPassword(raw) {
   return typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
+}
+
+const safeJson = (raw, fallback) => {
+  try { return JSON.parse(raw); } catch { return fallback; }
+};
+
+function buildCpPlatforms(platRows, sheetRows, secRows, statsBySheet = new Map()) {
+  const sectionsBySheet = new Map();
+  for (const s of secRows || []) {
+    if (!sectionsBySheet.has(s.sheet_id)) sectionsBySheet.set(s.sheet_id, []);
+    sectionsBySheet.get(s.sheet_id).push({ ...s, is_reserve: Boolean(s.is_reserve) });
+  }
+  const sheetsByPlatform = new Map();
+  for (const sh of sheetRows || []) {
+    const st = statsBySheet.get(sh.id) || {};
+    const item = {
+      ...sh,
+      sections: sectionsBySheet.get(sh.id) || [],
+      stats: {
+        solved: Number(st.solved_count || 0),
+        attempted: Number(st.attempted_count || 0),
+        pupilSolved: Number(st.pupil_solved || 0),
+        specialistSolved: Number(st.specialist_solved || 0),
+        expertSolved: Number(st.expert_solved || 0),
+        reserveSolved: Number(st.reserve_solved || 0),
+        bookmarked: Number(st.bookmarked_count || 0),
+        revision: Number(st.revision_count || 0)
+      }
+    };
+    if (!sheetsByPlatform.has(sh.platform_slug)) sheetsByPlatform.set(sh.platform_slug, []);
+    sheetsByPlatform.get(sh.platform_slug).push(item);
+  }
+  return (platRows || []).map(p => ({ ...p, sheets: sheetsByPlatform.get(p.slug) || [] }));
 }
 
 async function readJson(request) {
@@ -128,15 +182,16 @@ async function createSession(db, userId) {
 }
 
 async function authenticate(request, db) {
+  await ensureUserSchema(db);
   const token = extractToken(request);
   if (!token) return { status: 'missing', user: null, token: null };
   const tokenHash = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await db.prepare(
-    'SELECT u.id, u.email FROM dsa_sessions s JOIN dsa_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1'
+    'SELECT u.id, u.email, u.username FROM dsa_sessions s JOIN dsa_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1'
   ).bind(tokenHash, now).first();
   if (!row) return { status: 'invalid', user: null, token };
-  return { status: 'ok', user: { id: row.id, email: row.email }, token };
+  return { status: 'ok', user: { id: row.id, email: row.email, username: row.username || null }, token };
 }
 
 async function handleGoogleStart(env, url) {
@@ -233,42 +288,99 @@ export default {
         });
       }
 
+      if (path === '/api/explore' && request.method === 'GET') {
+        const [catsRes, compRes, compSecRes, platRes, sheetRes, cpSecRes] = await Promise.all([
+          env.DB.prepare('SELECT id, name, problem_count FROM dsa_categories ORDER BY id ASC LIMIT 100').all(),
+          env.DB.prepare(
+            `SELECT slug, name, sheet_id, sheet_name, description, total_count, core_count, stretch_count,
+                    coding_count, guide_count, sort_order
+             FROM dsa_companies ORDER BY sort_order ASC LIMIT 100`
+          ).all(),
+          env.DB.prepare(
+            `SELECT company_slug, id, name, sort_order, problem_count
+             FROM dsa_company_sections ORDER BY sort_order ASC LIMIT 200`
+          ).all(),
+          env.DB.prepare('SELECT slug, name, description, sort_order FROM dsa_cp_platforms ORDER BY sort_order ASC LIMIT 50').all(),
+          env.DB.prepare(
+            `SELECT id, platform_slug, slug, name, subtitle, description, total_count, reserve_count, candidate_count, sort_order
+             FROM dsa_cp_sheets ORDER BY sort_order ASC LIMIT 100`
+          ).all(),
+          env.DB.prepare(
+            `SELECT sheet_id, id, name, sort_order, problem_count, track, description, target_rating, is_reserve
+             FROM dsa_cp_sections ORDER BY sort_order ASC LIMIT 200`
+          ).all()
+        ]);
+        const categories = catsRes.results || [];
+        const totalProblems = categories.reduce((sum, c) => sum + Number(c.problem_count || 0), 0);
+        const compSectionsBySlug = new Map();
+        for (const s of compSecRes.results || []) {
+          if (!compSectionsBySlug.has(s.company_slug)) compSectionsBySlug.set(s.company_slug, []);
+          compSectionsBySlug.get(s.company_slug).push(s);
+        }
+        const companies = (compRes.results || []).map(c => ({
+          ...c,
+          sections: compSectionsBySlug.get(c.slug) || [],
+          stats: { solved: 0, attempted: 0, coreSolved: 0, stretchSolved: 0, bookmarked: 0, revision: 0 }
+        }));
+        const cpPlatforms = buildCpPlatforms(platRes.results, sheetRes.results, cpSecRes.results);
+        return json({ categories, totalProblems, companies, cpPlatforms });
+      }
+
       if (path === '/api/auth/session' && request.method === 'GET') {
         const auth = await authenticate(request, env.DB);
         return json({ user: auth.user });
       }
 
       if (path === '/api/auth/signup' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
         const b = await readJson(request);
+        const username = normalizeUsername(b?.username);
+        if (!username) return error('Username must be 3 to 30 characters (letters, numbers, _, ., -).', 400);
         const email = normalizeEmail(b?.email);
         if (!email) return error('Enter a valid email address.', 400);
         if (!validPassword(b?.password)) return error('Password must be 8 to 128 characters.', 400);
-        const existing = await env.DB.prepare('SELECT id FROM dsa_users WHERE email = ? LIMIT 1').bind(email).first();
-        if (existing) return error('An account with this email already exists.', 409);
+        const existing = await env.DB.prepare('SELECT id, email, username FROM dsa_users WHERE username = ? OR email = ? LIMIT 1')
+          .bind(username, email).first();
+        if (existing) {
+          if (existing.username === username) return error('This username is already taken.', 409);
+          return error('An account with this email already exists.', 409);
+        }
         const id = crypto.randomUUID();
         const passwordHash = await hashPassword(b.password);
         try {
-          await env.DB.prepare('INSERT INTO dsa_users (id, email, password_hash) VALUES (?, ?, ?)')
-            .bind(id, email, passwordHash).run();
+          await env.DB.prepare('INSERT INTO dsa_users (id, username, email, password_hash) VALUES (?, ?, ?, ?)')
+            .bind(id, username, email, passwordHash).run();
         } catch (err) {
-          if (String(err?.message).includes('UNIQUE')) return error('An account with this email already exists.', 409);
+          if (String(err?.message).includes('UNIQUE')) {
+            return error(String(err?.message).includes('username') ? 'This username is already taken.' : 'An account with this email already exists.', 409);
+          }
           throw err;
         }
         const token = await createSession(env.DB, id);
-        return json({ user: { id, email } }, 201, { 'Set-Cookie': makeCookie(SESSION_COOKIE, token, url, SESSION_TTL_MS / 1000) });
+        return json({ user: { id, email, username } }, 201, { 'Set-Cookie': makeCookie(SESSION_COOKIE, token, url, SESSION_TTL_MS / 1000) });
       }
 
       if (path === '/api/auth/signin' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
         const b = await readJson(request);
-        const email = normalizeEmail(b?.email);
-        if (!email || typeof b?.password !== 'string') return error('Invalid email or password.', 401);
-        const user = await env.DB.prepare('SELECT id, email, password_hash FROM dsa_users WHERE email = ? LIMIT 1')
-          .bind(email).first();
+        const rawIdentifier = typeof b?.identifier === 'string'
+          ? b.identifier
+          : (typeof b?.email === 'string' ? b.email : b?.username);
+        const identifier = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
+        if (!identifier || typeof b?.password !== 'string') return error('Invalid username/email or password.', 401);
+        const isEmail = identifier.includes('@');
+        const normalized = isEmail ? normalizeEmail(identifier) : normalizeUsername(identifier);
+        if (!normalized) return error('Invalid username/email or password.', 401);
+        const user = await env.DB.prepare(
+          isEmail
+            ? 'SELECT id, email, username, password_hash FROM dsa_users WHERE email = ? LIMIT 1'
+            : 'SELECT id, email, username, password_hash FROM dsa_users WHERE username = ? LIMIT 1'
+        ).bind(normalized).first();
         if (!user?.password_hash || !(await verifyPassword(b.password, user.password_hash))) {
-          return error('Invalid email or password.', 401);
+          return error('Invalid username/email or password.', 401);
         }
         const token = await createSession(env.DB, user.id);
-        return json({ user: { id: user.id, email: user.email } }, 200, {
+        return json({ user: { id: user.id, email: user.email, username: user.username || null } }, 200, {
           'Set-Cookie': makeCookie(SESSION_COOKIE, token, url, SESSION_TTL_MS / 1000)
         });
       }
@@ -320,7 +432,7 @@ export default {
           const tokenHash = await sha256Hex(b.token);
           const now = new Date().toISOString();
           const resetRow = await env.DB.prepare(
-            'SELECT u.id, u.email FROM dsa_password_resets r JOIN dsa_users u ON u.id = r.user_id WHERE r.token_hash = ? AND r.expires_at > ? LIMIT 1'
+            'SELECT u.id, u.email, u.username FROM dsa_password_resets r JOIN dsa_users u ON u.id = r.user_id WHERE r.token_hash = ? AND r.expires_at > ? LIMIT 1'
           ).bind(tokenHash, now).first();
           if (!resetRow) return error('Reset link is invalid or expired.', 401);
           await env.DB.prepare('DELETE FROM dsa_password_resets WHERE token_hash = ?').bind(tokenHash).run();
@@ -334,7 +446,7 @@ export default {
         await env.DB.prepare('UPDATE dsa_users SET password_hash = ? WHERE id = ?').bind(passwordHash, user.id).run();
         await env.DB.prepare('DELETE FROM dsa_sessions WHERE user_id = ?').bind(user.id).run();
         const sessionToken = await createSession(env.DB, user.id);
-        return json({ user: { id: user.id, email: user.email } }, 200, {
+        return json({ user: { id: user.id, email: user.email, username: user.username || null } }, 200, {
           'Set-Cookie': makeCookie(SESSION_COOKIE, sessionToken, url, SESSION_TTL_MS / 1000)
         });
       }
@@ -475,9 +587,6 @@ export default {
              WHERE pr.user_id = ? AND p.company_slug = ? LIMIT 2000`
           ).bind(auth.user.id, slug).all()
         ]);
-        const safeJson = (raw, fallback) => {
-          try { return JSON.parse(raw); } catch { return fallback; }
-        };
         const { oa_references_json, ...compRest } = comp;
         const company = { ...compRest, oa_references: safeJson(oa_references_json, []) };
         const problems = (probRes.results || []).map(({ links_json, ...p }) => ({
@@ -542,6 +651,155 @@ export default {
              updated_at = excluded.updated_at
            RETURNING problem_id, status, bookmarked, revision`
         ).bind(auth.user.id, compProgMatch[1], b.status, b.bookmarked ? 1 : 0, rev ? 1 : 0, now).first();
+        return json({
+          problem_id: saved.problem_id,
+          status: saved.status,
+          bookmarked: Boolean(saved.bookmarked),
+          revision: Boolean(saved.revision)
+        });
+      }
+
+      if (path === '/api/cp' && request.method === 'GET') {
+        const [platRes, sheetRes, secRes, statRes] = await Promise.all([
+          env.DB.prepare('SELECT slug, name, description, sort_order FROM dsa_cp_platforms ORDER BY sort_order ASC LIMIT 50').all(),
+          env.DB.prepare(
+            `SELECT id, platform_slug, slug, name, subtitle, description, level_definition, link_verification,
+                    total_count, reserve_count, candidate_count, sort_order
+             FROM dsa_cp_sheets ORDER BY sort_order ASC LIMIT 100`
+          ).all(),
+          env.DB.prepare(
+            `SELECT sheet_id, id, name, sort_order, problem_count, track, description, target_rating, is_reserve
+             FROM dsa_cp_sections ORDER BY sort_order ASC LIMIT 200`
+          ).all(),
+          env.DB.prepare(
+            `SELECT p.sheet_id,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.is_reserve = 0 THEN 1 END) AS solved_count,
+                    COUNT(CASE WHEN pr.status = 'Attempted' AND p.is_reserve = 0 THEN 1 END) AS attempted_count,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.section = 'Pupil' THEN 1 END) AS pupil_solved,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.section = 'Specialist' THEN 1 END) AS specialist_solved,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.section = 'Expert' THEN 1 END) AS expert_solved,
+                    COUNT(CASE WHEN pr.status = 'Solved' AND p.is_reserve = 1 THEN 1 END) AS reserve_solved,
+                    COUNT(CASE WHEN pr.bookmarked = 1 THEN 1 END) AS bookmarked_count,
+                    COUNT(CASE WHEN pr.revision = 1 THEN 1 END) AS revision_count
+             FROM dsa_cp_progress pr
+             JOIN dsa_cp_problems p ON p.id = pr.problem_id
+             WHERE pr.user_id = ?
+             GROUP BY p.sheet_id`
+          ).bind(auth.user.id).all()
+        ]);
+        const statsBySheet = new Map((statRes.results || []).map(r => [r.sheet_id, r]));
+        const platforms = buildCpPlatforms(platRes.results, sheetRes.results, secRes.results, statsBySheet);
+        return json({ platforms });
+      }
+
+      const cpSheetMatch = path.match(/^\/api\/cp\/([a-z0-9-]+)\/([a-z0-9-]+)$/);
+      if (cpSheetMatch && request.method === 'GET') {
+        const [, platformSlug, sheetSlug] = cpSheetMatch;
+        const [platform, sheet] = await Promise.all([
+          env.DB.prepare('SELECT slug, name, description FROM dsa_cp_platforms WHERE slug = ? LIMIT 1').bind(platformSlug).first(),
+          env.DB.prepare(
+            `SELECT id, platform_slug, slug, name, subtitle, description, level_definition, link_verification,
+                    total_count, reserve_count, candidate_count, sources_json, display_hints_json
+             FROM dsa_cp_sheets WHERE platform_slug = ? AND slug = ? LIMIT 1`
+          ).bind(platformSlug, sheetSlug).first()
+        ]);
+        if (!platform || !sheet) return error('Competitive programming sheet not found.', 404);
+        const [secRes, catRes, probRes, progRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT id, name, sort_order, problem_count, track, description, target_rating, is_reserve
+             FROM dsa_cp_sections WHERE sheet_id = ? ORDER BY sort_order ASC`
+          ).bind(sheet.id).all(),
+          env.DB.prepare(
+            `SELECT id, name, rating, prerequisites, problem_count, reserve_count
+             FROM dsa_cp_categories WHERE sheet_id = ? ORDER BY rating ASC, id ASC`
+          ).bind(sheet.id).all(),
+          env.DB.prepare(
+            `SELECT id, sheet_id, sort_order, topic_order, section, section_order, category_id,
+                    pattern, title, level, difficulty, track, platform, url, links_json, link_type,
+                    link_note, learning_objective, time_limit_minutes, rating, codeforces_id,
+                    contest_id, problem_index, practice_mode, hide_pattern_by_default,
+                    selection_role, is_reserve
+             FROM dsa_cp_problems WHERE sheet_id = ? ORDER BY sort_order ASC LIMIT 2000`
+          ).bind(sheet.id).all(),
+          env.DB.prepare(
+            `SELECT pr.problem_id, pr.status, pr.bookmarked, pr.revision
+             FROM dsa_cp_progress pr
+             JOIN dsa_cp_problems p ON p.id = pr.problem_id
+             WHERE pr.user_id = ? AND p.sheet_id = ? LIMIT 2000`
+          ).bind(auth.user.id, sheet.id).all()
+        ]);
+        const { sources_json, display_hints_json, ...sheetRest } = sheet;
+        return json({
+          platform,
+          sheet: {
+            ...sheetRest,
+            sources: safeJson(sources_json, []),
+            display_hints: safeJson(display_hints_json, {})
+          },
+          sections: (secRes.results || []).map(s => ({ ...s, is_reserve: Boolean(s.is_reserve) })),
+          categories: catRes.results || [],
+          problems: (probRes.results || []).map(({ links_json, hide_pattern_by_default, is_reserve, ...p }) => ({
+            ...p,
+            links: safeJson(links_json, []),
+            hide_pattern_by_default: Boolean(hide_pattern_by_default),
+            is_reserve: Boolean(is_reserve)
+          })),
+          progress: (progRes.results || []).map(r => ({
+            problem_id: r.problem_id,
+            status: r.status,
+            bookmarked: Boolean(r.bookmarked),
+            revision: Boolean(r.revision)
+          }))
+        });
+      }
+
+      if (path === '/api/cp-progress' && request.method === 'GET') {
+        const res = await env.DB.prepare(
+          `SELECT pr.problem_id, pr.status, pr.bookmarked, pr.revision,
+                  p.sheet_id, sh.platform_slug, pl.name AS platform_name, sh.slug AS sheet_slug,
+                  sh.name AS sheet_name, p.section, p.category_id, cat.name AS category_name,
+                  p.pattern, p.title, p.level, p.difficulty, p.platform, p.url, p.links_json,
+                  p.link_type, p.link_note, p.learning_objective, p.time_limit_minutes,
+                  p.rating, p.codeforces_id, p.practice_mode, p.is_reserve
+           FROM dsa_cp_progress pr
+           JOIN dsa_cp_problems p ON p.id = pr.problem_id
+           JOIN dsa_cp_sheets sh ON sh.id = p.sheet_id
+           JOIN dsa_cp_platforms pl ON pl.slug = sh.platform_slug
+           JOIN dsa_cp_categories cat ON cat.sheet_id = p.sheet_id AND cat.id = p.category_id
+           WHERE pr.user_id = ? AND (pr.bookmarked = 1 OR pr.revision = 1 OR pr.status != 'Not started')
+           ORDER BY p.sheet_id ASC, p.sort_order ASC LIMIT 2000`
+        ).bind(auth.user.id).all();
+        const rows = (res.results || []).map(({ links_json, bookmarked, revision, is_reserve, ...r }) => ({
+          ...r,
+          links: safeJson(links_json, []),
+          bookmarked: Boolean(bookmarked),
+          revision: Boolean(revision),
+          is_reserve: Boolean(is_reserve)
+        }));
+        return json(rows);
+      }
+
+      const cpProgMatch = path.match(/^\/api\/cp-progress\/([A-Z0-9]+-[A-Za-z0-9]+)$/);
+      if (cpProgMatch && request.method === 'PUT') {
+        const b = await readJson(request);
+        const rev = b?.revision === undefined ? false : b.revision;
+        if (!b || !STATUSES.has(b.status) || typeof b.bookmarked !== 'boolean' || typeof rev !== 'boolean') {
+          return error('Invalid progress values.', 400);
+        }
+        const problem = await env.DB.prepare('SELECT id FROM dsa_cp_problems WHERE id = ? LIMIT 1')
+          .bind(cpProgMatch[1]).first();
+        if (!problem) return error('Problem not found.', 404);
+        const now = new Date().toISOString();
+        const saved = await env.DB.prepare(
+          `INSERT INTO dsa_cp_progress (user_id, problem_id, status, bookmarked, revision, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, problem_id) DO UPDATE SET
+             status = excluded.status,
+             bookmarked = excluded.bookmarked,
+             revision = excluded.revision,
+             updated_at = excluded.updated_at
+           RETURNING problem_id, status, bookmarked, revision`
+        ).bind(auth.user.id, cpProgMatch[1], b.status, b.bookmarked ? 1 : 0, rev ? 1 : 0, now).first();
         return json({
           problem_id: saved.problem_id,
           status: saved.status,
