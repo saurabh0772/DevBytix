@@ -20,6 +20,14 @@ create table if not exists dsa_password_resets (
   expires_at text not null,
   created_at text not null default (datetime('now'))
 );
+create table if not exists dsa_follows (
+  follower_id text not null references dsa_users(id) on delete cascade,
+  following_id text not null references dsa_users(id) on delete cascade,
+  created_at text not null default (datetime('now')),
+  primary key(follower_id, following_id),
+  check(follower_id != following_id)
+);
+create index if not exists idx_dsa_follows_following on dsa_follows(following_id);
 create table if not exists dsa_categories (
   id integer primary key,
   name text unique not null,

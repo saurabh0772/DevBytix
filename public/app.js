@@ -34,6 +34,7 @@ let companies=[],companyCache=new Map(),companyProgressAll=[],activeCompanySlug=
 let compSection='Core',compFilters={query:'',topic:'all',difficulty:'all',platform:'all',status:'all'},compExpanded=new Set(),compPatterns=new Set();
 let cpPlatforms=[],cpSheetCache=new Map(),cpProgressAll=[],activeCpPlatform=null,activeCpSheetKey=null;
 let cpSection='Pupil',cpFilters={query:'',rating:'all',difficulty:'all',mode:'all',status:'all'},cpExpanded=new Set(),cpRevealed=new Set();
+let socialData=null,profileTab='overview',friendQuery='',friendResults=[],activeProfileUsername=null,viewedProfile=null,viewedTab='overview',friendSearchTimer;
 let page='home',savedTab='all',sheetView='table',showAllTopics=false;
 let filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'},showControls=true;
 
@@ -92,6 +93,8 @@ function parseRoute(){
   if(cpSheet)return {page:'cp-sheet',platformSlug:cpSheet[1],sheetSlug:cpSheet[2]};
   const cpPlat=clean.match(/^cp\/([a-z0-9-]+)$/);
   if(cpPlat)return {page:'cp-platform',platformSlug:cpPlat[1]};
+  const uProf=clean.match(/^u\/([a-zA-Z0-9_.-]+)$/);
+  if(uProf)return {page:'user-profile',username:uProf[1].toLowerCase()};
   return {page:'home',slug:null};
 }
 
@@ -126,6 +129,7 @@ async function load(user){
     cpPlatforms=[];cpSheetCache.clear();cpProgressAll=[];activeCpPlatform=null;activeCpSheetKey=null;
     pending.clear();expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
     cpExpanded.clear();cpRevealed.clear();
+    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';
     const generation=loadGeneration;
     show('loading');$('retry').hidden=true;$('loading-text').textContent='Preparing workspace…';
     try{
@@ -158,6 +162,7 @@ async function load(user){
     progress.clear();companyCache.clear();companyProgressAll=[];cpSheetCache.clear();cpProgressAll=[];pending.clear();
     expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
     cpExpanded.clear();cpRevealed.clear();loadedUser=null;
+    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';
   }
   loadingUser=uid;const generation=++loadGeneration;
   show('loading');$('retry').hidden=true;$('loading-text').textContent='Loading your workspace…';
@@ -183,6 +188,7 @@ async function load(user){
     if(route.page==='company')await openCompany(route.slug,Boolean(pendingRoute));
     else if(route.page==='cp-platform')openCpPlatform(route.platformSlug,false);
     else if(route.page==='cp-sheet')await openCpSheet(route.platformSlug,route.sheetSlug,false);
+    else if(route.page==='user-profile')await openUserProfile(route.username,false);
     else navigate(route.page,true);
   }catch(e){
     if(generation!==loadGeneration)return;
@@ -289,10 +295,10 @@ function hasActiveFilter(){
 }
 
 function navigate(p,push=true){
-  if(!isSignedIn()&&['sheet','master-sheet','saved','profile'].includes(p)){
-    pendingRoute={page:p};
-    requireSignIn(p==='saved'||p==='profile'
-      ?'Please sign in to view your profile, saved questions, and progress.'
+  if(!isSignedIn()&&['sheet','master-sheet','saved','profile','user-profile'].includes(p)){
+    pendingRoute={page:p,username:activeProfileUsername};
+    requireSignIn(p==='saved'||p==='profile'||p==='user-profile'
+      ?'Please sign in to view profiles, saved questions, and progress.'
       :'Please sign in to open questions and sheets.');
     return;
   }
@@ -303,10 +309,12 @@ function navigate(p,push=true){
   if(p!=='company')activeCompanySlug=null;
   if(p!=='cp-platform'&&p!=='cp-sheet')activeCpPlatform=null;
   if(p!=='cp-sheet')activeCpSheetKey=null;
+  if(p!=='user-profile')activeProfileUsername=null;
   let targetPath=p==='home'?'/':`/${p}`;
   if(p==='company'&&activeCompanySlug)targetPath=`/companies/${activeCompanySlug}`;
   else if(p==='cp-platform'&&activeCpPlatform)targetPath=`/cp/${activeCpPlatform}`;
   else if(p==='cp-sheet'&&activeCpSheetKey)targetPath=`/cp/${activeCpSheetKey}`;
+  else if(p==='user-profile'&&activeProfileUsername)targetPath=`/u/${activeProfileUsername}`;
   if(push){
     if(location.pathname!==targetPath||location.hash)history.pushState(null,'',targetPath);
   }else if(location.hash||location.pathname==='/home'){
@@ -327,7 +335,9 @@ function navigate(p,push=true){
       ?`Workspace / Competitive Programming / ${cpPlatName}`
       :p==='cp-sheet'
         ?`Workspace / Competitive Programming / ${cpPlatName} / ${cpSheetName}`
-        :'Workspace / '+({home:'Explore',sheet:'Problems', 'master-sheet':'Master DSA Sheet',companies:'Company Wise',saved:'Saved & Revision',cp:'Competitive Programming',profile:'Profile'}[p]);
+        :p==='user-profile'
+          ?`Workspace / Profile / @${activeProfileUsername}`
+          :'Workspace / '+({home:'Explore',sheet:'Problems', 'master-sheet':'Master DSA Sheet',companies:'Company Wise',saved:'Saved & Revision',cp:'Competitive Programming',profile:'Profile'}[p]);
   render();
   window.scrollTo(0,0);
 }
@@ -413,6 +423,7 @@ window.addEventListener('popstate',async()=>{
   if(r.page==='company')await openCompany(r.slug,false);
   else if(r.page==='cp-platform')openCpPlatform(r.platformSlug,false);
   else if(r.page==='cp-sheet')await openCpSheet(r.platformSlug,r.sheetSlug,false);
+  else if(r.page==='user-profile')await openUserProfile(r.username,false);
   else navigate(r.page,false);
 });
 
@@ -439,7 +450,7 @@ function stats(){
 
 function topActions(){
   const host=$('top-actions');
-  if(page==='home'||page==='companies'||page==='saved'||page==='cp'||page==='cp-platform'||page==='profile'||page==='sheet'||page==='master-sheet'){host.innerHTML='';return}
+  if(page==='home'||page==='companies'||page==='saved'||page==='cp'||page==='cp-platform'||page==='profile'||page==='user-profile'||page==='sheet'||page==='master-sheet'){host.innerHTML='';return}
   if(page==='company'){
     host.innerHTML=`<button class="icon-btn" id="act-expand-comp" title="Expand or collapse all topics" aria-label="Expand or collapse all topics">${EXPAND_SVG}</button>`;
     $('act-expand-comp').onclick=()=>{
@@ -724,8 +735,239 @@ function bindQuickSearch(){
   clearBtn.onclick=()=>{searchInp.value='';runDashSearch();searchInp.focus()};
 }
 
+function isoLocalDay(d){
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+function heatmapHtml(heatmapObj={}){
+  const today=new Date();
+  today.setHours(0,0,0,0);
+  const end=new Date(today);
+  const start=new Date(today);
+  start.setDate(start.getDate()-364);
+  const padStart=start.getDay();
+  const gridStart=new Date(start);
+  gridStart.setDate(gridStart.getDate()-padStart);
+
+  let totalYear=0,activeDays=0,maxStreak=0,curStreak=0;
+  for(let i=0;i<365;i++){
+    const d=new Date(start);
+    d.setDate(start.getDate()+i);
+    const key=isoLocalDay(d);
+    const cnt=Number(heatmapObj[key]||0);
+    totalYear+=cnt;
+    if(cnt>0){activeDays++;curStreak++;if(curStreak>maxStreak)maxStreak=curStreak}
+    else curStreak=0;
+  }
+
+  const cells=[];
+  const monthLabels=[];
+  let lastMonth=-1;
+  const totalDays=Math.round((end-gridStart)/86400000)+1;
+  const totalWeeks=Math.ceil(totalDays/7);
+  const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+  for(let w=0;w<totalWeeks;w++){
+    const weekStart=new Date(gridStart);
+    weekStart.setDate(gridStart.getDate()+w*7);
+    const m=weekStart.getMonth();
+    const label=weekStart>=start&&m!==lastMonth?MONTHS[m]:'';
+    if(label)lastMonth=m;
+    monthLabels.push(`<span>${label}</span>`);
+    for(let r=0;r<7;r++){
+      const d=new Date(gridStart);
+      d.setDate(gridStart.getDate()+w*7+r);
+      if(d<start||d>end){
+        cells.push('<span class="lc-hm-cell pad"></span>');
+        continue;
+      }
+      const key=isoLocalDay(d);
+      const cnt=Number(heatmapObj[key]||0);
+      const lvl=cnt===0?0:cnt===1?1:cnt<=2?2:cnt<=4?3:4;
+      const dateStr=d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+      const tip=`${cnt} submission${cnt===1?'':'s'} on ${dateStr}`;
+      cells.push(`<span class="lc-hm-cell ${lvl?`lvl-${lvl}`:''}" title="${esc(tip)}" aria-label="${esc(tip)}"></span>`);
+    }
+  }
+
+  return `
+    <section class="lc-heatmap-card">
+      <div class="lc-hm-head">
+        <h2><strong>${totalYear}</strong> submission${totalYear===1?'':'s'} in the past one year</h2>
+        <div class="lc-hm-metrics">
+          <span>Total active days: <b>${activeDays}</b></span>
+          <span>Max streak: <b>${maxStreak}</b></span>
+        </div>
+      </div>
+      <div class="lc-hm-scroll">
+        <div class="lc-hm-wrap">
+          <div class="lc-hm-months">${monthLabels.join('')}</div>
+          <div class="lc-hm-days"><span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span></div>
+          <div class="lc-hm-grid">${cells.join('')}</div>
+        </div>
+      </div>
+      <div class="lc-hm-foot">
+        <span>Counts solved problems across DSA Master Sheet, Company Wise &amp; Codeforces</span>
+        <div class="lc-hm-legend">
+          <span>Less</span>
+          <span class="lc-hm-cell"></span>
+          <span class="lc-hm-cell lvl-1"></span>
+          <span class="lc-hm-cell lvl-2"></span>
+          <span class="lc-hm-cell lvl-3"></span>
+          <span class="lc-hm-cell lvl-4"></span>
+          <span>More</span>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function formatSolvedDate(iso){
+  if(!iso)return '';
+  const d=new Date(String(iso).includes('T')?iso:String(iso).replace(' ','T')+'Z');
+  if(Number.isNaN(d.getTime()))return String(iso).slice(0,10);
+  const diffMin=Math.round((Date.now()-d.getTime())/60000);
+  if(diffMin>=0&&diffMin<1)return 'Just now';
+  if(diffMin>0&&diffMin<60)return `${diffMin}m ago`;
+  const diffHr=Math.round(diffMin/60);
+  if(diffHr>0&&diffHr<24)return `${diffHr}h ago`;
+  return d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+}
+
+function historyHtml(historyList=[],emptyMsg='No submitted problems yet. Mark any problem as Solved to record it here.'){
+  if(!historyList.length)return `<div class="empty">${esc(emptyMsg)}</div>`;
+  return `<div class="lc-hist-list">${historyList.map(h=>{
+    const url=safeUrl(h.url);
+    const lvCls=(h.level||'Easy').toLowerCase();
+    return `<div class="lc-hist-row">
+      <span class="lc-hist-check" title="Solved">${CHECK_SVG}</span>
+      <div class="lc-hist-main">
+        <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>
+        <div class="lc-hist-sub"><span>${esc(h.track)}</span><span>·</span><span>${esc(h.category_name||'')}</span>${h.pattern?`<span>·</span><span>${esc(h.pattern)}</span>`:''}</div>
+      </div>
+      <span class="level ${lvCls}">${esc(h.difficulty||LABEL[h.level]||h.level)}</span>
+      <span class="lc-hist-time" title="${esc(h.solved_at||'')}">${esc(formatSolvedDate(h.solved_at))}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function friendRowHtml(u){
+  const uname=u.username||'learner';
+  const init=uname[0].toUpperCase();
+  return `<div class="lc-friend-row">
+    <button type="button" class="lc-friend-link" data-open-user="${esc(uname)}">
+      <span class="lc-friend-av">${esc(init)}</span>
+      <span class="lc-friend-info">
+        <strong>@${esc(uname)}</strong>
+        <small>${u.solvedCount||0} solved${u.isSelf?' · You':''}</small>
+      </span>
+    </button>
+    ${u.isSelf?'':`<button type="button" class="lc-follow-btn ${u.isFollowing?'is-following':''}" data-toggle-follow="${esc(uname)}" data-following="${u.isFollowing?'1':'0'}">${u.isFollowing?'Following':'Follow'}</button>`}
+  </div>`;
+}
+
+function friendSearchResultsHtml(){
+  if(!friendQuery.trim()&&!friendResults.length){
+    return '<p style="font-size:12px;color:var(--dim);margin:8px 0 0">Type a username to find friends and view their submissions &amp; heatmap.</p>';
+  }
+  if(!friendResults.length){
+    return `<div class="empty" style="padding:18px;margin-top:8px">No user found matching "${esc(friendQuery.trim())}".</div>`;
+  }
+  return `<div class="lc-friend-list" style="margin-top:10px">${friendResults.map(friendRowHtml).join('')}</div>`;
+}
+
+async function runFriendSearch(q,resultsHostId){
+  friendQuery=q;
+  const host=$(resultsHostId);
+  if(!q.trim()){
+    friendResults=[];
+    if(host)host.innerHTML=friendSearchResultsHtml();
+    bindUserCards();
+    return;
+  }
+  try{
+    const res=await api(`users/search?q=${encodeURIComponent(q.trim())}`);
+    if(friendQuery!==q)return;
+    friendResults=res.users||[];
+    if(host)host.innerHTML=friendSearchResultsHtml();
+    bindUserCards();
+  }catch(e){toast(e.message)}
+}
+
+async function toggleFollowUser(username,currentlyFollowing){
+  try{
+    const res=await api(`users/${encodeURIComponent(username)}/follow`,{method:currentlyFollowing?'DELETE':'POST'});
+    socialData=null;
+    friendResults=friendResults.map(u=>u.username===username?{...u,isFollowing:res.following,followersCount:res.followersCount}:u);
+    if(viewedProfile&&viewedProfile.user.username===username){
+      viewedProfile.user.isFollowing=res.following;
+      viewedProfile.user.followersCount=res.followersCount;
+      const myUname=currentUser?.username;
+      if(myUname){
+        if(res.following&&!viewedProfile.followers.some(f=>f.username===myUname)){
+          viewedProfile.followers.unshift({id:currentUser.id,username:myUname,solvedCount:counts().solved,isFollowing:false,isSelf:true});
+        }else if(!res.following){
+          viewedProfile.followers=viewedProfile.followers.filter(f=>f.username!==myUname);
+        }
+      }
+    }
+    toast(res.following?`Following @${username}`:`Unfollowed @${username}`);
+    render();
+  }catch(e){toast(e.message)}
+}
+
+function bindUserCards(){
+  document.querySelectorAll('[data-open-user]').forEach(b=>b.onclick=()=>openUserProfile(b.dataset.openUser));
+  document.querySelectorAll('[data-toggle-follow]').forEach(b=>b.onclick=()=>{
+    b.disabled=true;
+    toggleFollowUser(b.dataset.toggleFollow,b.dataset.following==='1');
+  });
+}
+
+async function ensureSocialLoaded(){
+  if(socialData)return socialData;
+  try{
+    const d=await api('social');
+    socialData=d;
+    return d;
+  }catch(e){
+    toast(e.message);
+    return {followersCount:0,followingCount:0,followers:[],following:[],heatmap:{},history:[]};
+  }
+}
+
+async function openUserProfile(username,push=true){
+  const uname=String(username||'').trim().toLowerCase();
+  if(!uname){navigate('profile',push);return}
+  if(!isSignedIn()){
+    activeProfileUsername=uname;
+    pendingRoute={page:'user-profile',username:uname};
+    requireSignIn(`Please sign in to view @${uname}'s profile, submissions, and heatmap.`);
+    return;
+  }
+  if(currentUser?.username&&uname===currentUser.username){
+    navigate('profile',push);
+    return;
+  }
+  try{
+    const data=await api(`users/${encodeURIComponent(uname)}`);
+    viewedProfile=data;
+    viewedTab='overview';
+    activeProfileUsername=data.user.username;
+    navigate('user-profile',push);
+  }catch(e){
+    toast(e.message);
+    navigate('profile',push);
+  }
+}
+
 function profilePage(){
   topActions();
+  if(!socialData){
+    $('content').innerHTML='<div class="empty">Loading profile, activity heatmap &amp; friends…</div>';
+    ensureSocialLoaded().then(()=>{if(page==='profile')profilePage()});
+    return;
+  }
   const c=counts();
   const compTotals=companies.reduce((a,co)=>({
     total:a.total+(co.total_count||0),
@@ -762,21 +1004,89 @@ function profilePage(){
     return {lv,label:LABEL[lv],total:arr.length,solved,pct};
   });
 
-  const topicStats=categories.map(cat=>{
-    const arr=problems.filter(p=>p.category_id===cat.id);
-    const solved=arr.filter(p=>getProgress(p.id).status==='Solved').length;
-    const attempted=arr.filter(p=>getProgress(p.id).status==='Attempted').length;
-    const pct=arr.length?Math.round(100*solved/arr.length):0;
-    return {...cat,solved,attempted,pct};
-  });
-  const activeTopics=topicStats.filter(t=>(t.solved>0||t.attempted>0)&&t.solved<t.problem_count);
-  const momentumTopics=(activeTopics.length?activeTopics:topicStats).slice(0,5);
-
   const handle=currentUser?.username?`@${currentUser.username}`:(currentUser?.email?.split('@')[0]||'Learner');
   const initial=(currentUser?.username||currentUser?.email||'U')[0].toUpperCase();
-  const firstComp=companies[0];
-  const firstCpPlat=cpPlatforms[0];
-  const firstCpSheet=firstCpPlat?.sheets?.[0];
+  const followers=socialData.followers||[];
+  const following=socialData.following||[];
+  const history=socialData.history||[];
+  const heatmap=socialData.heatmap||{};
+
+  const tabBody=(()=>{
+    if(profileTab==='history'){
+      return `<section class="dash-card"><div class="dash-card-head"><h2>Submitted Problems History</h2><span>${history.length} recent solved</span></div>${historyHtml(history)}</section>`;
+    }
+    if(profileTab==='following'||profileTab==='followers'){
+      const list=profileTab==='following'?following:followers;
+      const title=profileTab==='following'?'Following':'Followers';
+      return `<section class="dash-card">
+        <div class="dash-card-head">
+          <h2>${title} (${list.length})</h2>
+          <span>Search friends by username below</span>
+        </div>
+        <div class="lc-friend-search-box" style="margin-bottom:12px">
+          ${SEARCH_SVG}
+          <input id="tab-friend-search" type="search" placeholder="Search friends by username…" value="${esc(friendQuery)}" aria-label="Search friends by username">
+        </div>
+        <div id="tab-friend-results">${friendQuery.trim()?friendSearchResultsHtml():''}</div>
+        ${!friendQuery.trim()?(list.length?`<div class="lc-friend-list">${list.map(friendRowHtml).join('')}</div>`:`<div class="empty">No ${title.toLowerCase()} yet. Search a friend's username above to connect!</div>`):''}
+      </section>`;
+    }
+    return `
+      <div class="lc-analytics-top">
+        <section class="lc-donut-card">
+          <div class="dash-card-head" style="margin:0">
+            <h2>Solved Problems (DSA Master Sheet)</h2>
+            <span>${dsaPct}%</span>
+          </div>
+          <div class="lc-donut-body">
+            <div class="lc-ring-lg" aria-label="${dsaPct}% DSA solved">
+              <svg viewBox="0 0 108 108">
+                <circle class="lc-ring-bg" cx="54" cy="54" r="${ringR}"/>
+                <circle class="lc-ring-fg" cx="54" cy="54" r="${ringR}" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"/>
+              </svg>
+              <div class="lc-ring-center"><strong>${c.solved}</strong><small>/ ${c.total} Solved</small></div>
+            </div>
+            <div class="lc-diff-bars">
+              ${levelBreakdown.map(d=>`
+                <button type="button" class="lc-diff-btn" data-dash-level="${esc(d.lv)}">
+                  <div class="lc-diff-top">
+                    <span class="lc-diff-lbl level ${d.lv.toLowerCase()}">${esc(d.label)}</span>
+                    <strong>${d.solved} <span>/ ${d.total}</span></strong>
+                  </div>
+                  <div class="lc-bar-track"><i class="${d.lv.toLowerCase()}" style="width:${d.pct}%"></i></div>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </section>
+
+        <section class="lc-donut-card">
+          <div class="dash-card-head" style="margin:0">
+            <h2>Overall Activity</h2>
+            <span>All Tracks</span>
+          </div>
+          <div class="lc-prof-stats" style="border-top:0;padding-top:0">
+            <div class="lc-prof-stat-row"><span>Combined Solved</span><strong>${combinedSolved} / ${combinedTotal}</strong></div>
+            <div class="lc-prof-stat-row"><span>Attempted (DSA)</span><strong>${c.attempted}</strong></div>
+            <div class="lc-prof-stat-row"><span>Attempted (Company &amp; CP)</span><strong>${compTotals.attempted+cpTotals.attempted}</strong></div>
+            <div class="lc-prof-stat-row"><span>Saved Bookmarks</span><strong>${totalBookmarks}</strong></div>
+            <div class="lc-prof-stat-row"><span>Revision Queue</span><strong>${totalRevision}</strong></div>
+          </div>
+          <button type="button" class="primary" id="prof-go-sheet">Continue DSA Master Sheet →</button>
+        </section>
+      </div>
+
+      ${heatmapHtml(heatmap)}
+
+      <section class="dash-card">
+        <div class="dash-card-head">
+          <h2>Recent Submitted Problems</h2>
+          <button class="text-button" id="prof-all-history" style="font-size:12px">View all (${history.length}) →</button>
+        </div>
+        ${historyHtml(history.slice(0,8))}
+      </section>
+    `;
+  })();
 
   $('content').innerHTML=`
     <div class="lc-profile-grid">
@@ -788,6 +1098,10 @@ function profilePage(){
               <h1>${esc(handle)}</h1>
               <small>${esc(currentUser?.email||'')}</small>
             </div>
+          </div>
+          <div class="lc-follow-strip">
+            <button type="button" class="lc-follow-stat ${profileTab==='following'?'active':''}" data-prof-tab="following"><strong>${following.length}</strong><span>Following</span></button>
+            <button type="button" class="lc-follow-stat ${profileTab==='followers'?'active':''}" data-prof-tab="followers"><strong>${followers.length}</strong><span>Followers</span></button>
           </div>
           <div class="lc-prof-stats">
             <div class="lc-prof-stat-row"><span>All Tracks Solved</span><strong>${combinedSolved} / ${combinedTotal} (${combinedPct}%)</strong></div>
@@ -802,131 +1116,28 @@ function profilePage(){
             <button type="button" class="btn-secondary" id="prof-signout" style="width:100%;justify-content:center">Sign out</button>
           </div>
         </section>
+
+        <section class="lc-prof-card">
+          <div class="dash-card-head" style="margin:0">
+            <h2 style="font-size:14px">Find Friends</h2>
+            <span>By username</span>
+          </div>
+          <div class="lc-friend-search-box">
+            ${SEARCH_SVG}
+            <input id="side-friend-search" type="search" placeholder="Search username…" value="${esc(friendQuery)}" aria-label="Search friends by username">
+          </div>
+          <div id="side-friend-results">${friendSearchResultsHtml()}</div>
+        </section>
       </aside>
 
       <div class="lc-prof-main">
-        <div class="lc-analytics-top">
-          <section class="lc-donut-card">
-            <div class="dash-card-head" style="margin:0">
-              <h2>Solved Problems (DSA Master Sheet)</h2>
-              <span>${dsaPct}%</span>
-            </div>
-            <div class="lc-donut-body">
-              <div class="lc-ring-lg" aria-label="${dsaPct}% DSA solved">
-                <svg viewBox="0 0 108 108">
-                  <circle class="lc-ring-bg" cx="54" cy="54" r="${ringR}"/>
-                  <circle class="lc-ring-fg" cx="54" cy="54" r="${ringR}" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"/>
-                </svg>
-                <div class="lc-ring-center"><strong>${c.solved}</strong><small>/ ${c.total} Solved</small></div>
-              </div>
-              <div class="lc-diff-bars">
-                ${levelBreakdown.map(d=>`
-                  <button type="button" class="lc-diff-btn" data-dash-level="${esc(d.lv)}">
-                    <div class="lc-diff-top">
-                      <span class="lc-diff-lbl level ${d.lv.toLowerCase()}">${esc(d.label)}</span>
-                      <strong>${d.solved} <span>/ ${d.total}</span></strong>
-                    </div>
-                    <div class="lc-bar-track"><i class="${d.lv.toLowerCase()}" style="width:${d.pct}%"></i></div>
-                  </button>
-                `).join('')}
-              </div>
-            </div>
-          </section>
-
-          <section class="lc-donut-card">
-            <div class="dash-card-head" style="margin:0">
-              <h2>Overall Activity</h2>
-              <span>All Tracks</span>
-            </div>
-            <div class="lc-prof-stats" style="border-top:0;padding-top:0">
-              <div class="lc-prof-stat-row"><span>Combined Solved</span><strong>${combinedSolved} / ${combinedTotal}</strong></div>
-              <div class="lc-prof-stat-row"><span>Attempted (DSA)</span><strong>${c.attempted}</strong></div>
-              <div class="lc-prof-stat-row"><span>Attempted (Company &amp; CP)</span><strong>${compTotals.attempted+cpTotals.attempted}</strong></div>
-              <div class="lc-prof-stat-row"><span>Saved Bookmarks</span><strong>${totalBookmarks}</strong></div>
-              <div class="lc-prof-stat-row"><span>Revision Queue</span><strong>${totalRevision}</strong></div>
-            </div>
-            <button type="button" class="primary" id="prof-go-sheet">Continue DSA Master Sheet →</button>
-          </section>
+        <div class="lc-prof-tabs" role="tablist" aria-label="Profile sections">
+          <button type="button" class="lc-prof-tab ${profileTab==='overview'?'active':''}" data-prof-tab="overview">Overview</button>
+          <button type="button" class="lc-prof-tab ${profileTab==='history'?'active':''}" data-prof-tab="history">History <span class="cnt">${history.length}</span></button>
+          <button type="button" class="lc-prof-tab ${profileTab==='following'?'active':''}" data-prof-tab="following">Following <span class="cnt">${following.length}</span></button>
+          <button type="button" class="lc-prof-tab ${profileTab==='followers'?'active':''}" data-prof-tab="followers">Followers <span class="cnt">${followers.length}</span></button>
         </div>
-
-        <section class="dash-card">
-          <div class="dash-card-head">
-            <h2>Study Plans Progress</h2>
-            <span>3 structured roadmaps</span>
-          </div>
-          <div class="track-list">
-            <article class="track-item">
-              <div class="track-top">
-                <div>
-                  <span class="comp-badge">CORE CURRICULUM</span>
-                  <h3>DSA Master Sheet</h3>
-                  <p>566 curated problems across 31 topics, organized by pattern and 5 skill levels.</p>
-                </div>
-                <span class="meta-chip">${c.solved} / ${c.total}</span>
-              </div>
-              <div class="meter"><i style="width:${dsaPct}%"></i></div>
-              <div class="track-foot">
-                <small style="color:var(--dim);font-size:11.5px">${dsaPct}% complete · ${c.attempted} attempted</small>
-                <button class="primary" id="open-sheet">Open Problems →</button>
-              </div>
-            </article>
-
-            ${firstComp?`
-              <article class="track-item">
-                <div class="track-top">
-                  <div>
-                    <span class="comp-badge">COMPANY WISE</span>
-                    <h3>${esc(firstComp.name)} — ${esc(firstComp.sheet_name)}</h3>
-                    <p>${esc(firstComp.description)}</p>
-                  </div>
-                  <span class="meta-chip">${liveCompanyStats(firstComp).solved} / ${firstComp.total_count}</span>
-                </div>
-                <div class="meter"><i style="width:${firstComp.total_count?Math.round(100*liveCompanyStats(firstComp).solved/firstComp.total_count):0}%"></i></div>
-                <div class="track-foot">
-                  <small style="color:var(--dim);font-size:11.5px">Core ${liveCompanyStats(firstComp).coreSolved}/${firstComp.core_count} · Stretch ${liveCompanyStats(firstComp).stretchSolved}/${firstComp.stretch_count}</small>
-                  <button class="primary" data-open-company="${esc(firstComp.slug)}">Open ${esc(firstComp.name)} →</button>
-                </div>
-              </article>`:''}
-
-            ${firstCpPlat&&firstCpSheet?`
-              <article class="track-item">
-                <div class="track-top">
-                  <div>
-                    <span class="comp-badge">COMPETITIVE PROGRAMMING</span>
-                    <h3>${esc(firstCpPlat.name)} — ${esc(firstCpSheet.name)}</h3>
-                    <p>${esc(firstCpSheet.description)}</p>
-                  </div>
-                  <span class="meta-chip">${liveCpSheetStats(firstCpSheet).solved} / ${firstCpSheet.total_count}</span>
-                </div>
-                <div class="meter"><i style="width:${firstCpSheet.total_count?Math.round(100*liveCpSheetStats(firstCpSheet).solved/firstCpSheet.total_count):0}%"></i></div>
-                <div class="track-foot">
-                  <small style="color:var(--dim);font-size:11.5px">1000–1800 Rated · ${firstCpSheet.reserve_count} reserve</small>
-                  <button class="primary" id="dash-open-cf-sheet">Open ${esc(firstCpSheet.name)} →</button>
-                </div>
-              </article>`:''}
-          </div>
-        </section>
-
-        <section class="dash-card">
-          <div class="dash-card-head">
-            <h2>${activeTopics.length?'Topics In Progress':'Recommended Starting Topics'}</h2>
-            <button class="text-button" id="dash-all-topics" style="font-size:12px">All 31 topics →</button>
-          </div>
-          <div class="topic-mini-list">
-            ${momentumTopics.map(t=>`
-              <button type="button" class="topic-mini" data-start="${t.id}">
-                <div class="topic-mini-info">
-                  <strong>${esc(t.name)}</strong>
-                  <small>${t.problem_count} problems${t.attempted?` · ${t.attempted} attempted`:''}</small>
-                </div>
-                <div class="topic-mini-prog">
-                  <div class="meter"><i style="width:${t.pct}%"></i></div>
-                  <span>${t.solved}/${t.problem_count}</span>
-                </div>
-              </button>
-            `).join('')}
-          </div>
-        </section>
+        ${tabBody}
       </div>
     </div>
   `;
@@ -936,17 +1147,155 @@ function profilePage(){
     expanded.clear();expandedPatterns.clear();
     navigate('master-sheet');
   };
+  document.querySelectorAll('[data-prof-tab]').forEach(b=>b.onclick=()=>{profileTab=b.dataset.profTab;profilePage()});
   $('prof-saved').onclick=()=>navigate('saved');
   $('prof-signout').onclick=doSignout;
-  $('prof-go-sheet').onclick=()=>resetAndGoSheet('all');
-  $('open-sheet').onclick=()=>resetAndGoSheet('all');
-  $('dash-all-topics').onclick=()=>resetAndGoSheet('all');
-  bindCompanyCards();
-  if($('dash-open-cf-sheet')&&firstCpPlat&&firstCpSheet){
-    $('dash-open-cf-sheet').onclick=()=>openCpSheet(firstCpPlat.slug,firstCpSheet.slug);
-  }
+  if($('prof-all-history'))$('prof-all-history').onclick=()=>{profileTab='history';profilePage()};
+  if($('prof-go-sheet'))$('prof-go-sheet').onclick=()=>resetAndGoSheet('all');
   document.querySelectorAll('[data-dash-level]').forEach(b=>b.onclick=()=>resetAndGoSheet(b.dataset.dashLevel));
-  document.querySelectorAll('[data-start]').forEach(b=>b.onclick=()=>openTopic(Number(b.dataset.start)));
+  bindUserCards();
+
+  const wireFriendInput=(inputId,resultsId,mirrorInputId)=>{
+    const inp=$(inputId);
+    if(!inp)return;
+    inp.oninput=()=>{
+      const val=inp.value;
+      if(mirrorInputId&&$(mirrorInputId))$(mirrorInputId).value=val;
+      clearTimeout(friendSearchTimer);
+      friendSearchTimer=setTimeout(()=>{
+        runFriendSearch(val,resultsId);
+        if(mirrorInputId&&$(`${mirrorInputId==='side-friend-search'?'side':'tab'}-friend-results`)){
+          const mirrorRes=$(mirrorInputId==='side-friend-search'?'side-friend-results':'tab-friend-results');
+          if(mirrorRes)mirrorRes.innerHTML=val.trim()?friendSearchResultsHtml():'';
+        }
+      },160);
+    };
+  };
+  wireFriendInput('side-friend-search','side-friend-results','tab-friend-search');
+  wireFriendInput('tab-friend-search','tab-friend-results','side-friend-search');
+}
+
+function userProfilePage(){
+  topActions();
+  const data=viewedProfile;
+  if(!data){navigate('profile',false);return}
+  const {user:u,stats:st,heatmap={},history=[],followers=[],following=[]}=data;
+  const dsaPct=st.dsa.total?Math.round(100*st.dsa.solved/st.dsa.total):0;
+  const combinedPct=st.combinedTotal?Math.round(100*st.combinedSolved/st.combinedTotal):0;
+  const ringR=44,ringC=2*Math.PI*ringR,ringOffset=ringC*(1-(st.dsa.total?st.dsa.solved/st.dsa.total:0));
+  const initial=u.username[0].toUpperCase();
+
+  const tabBody=(()=>{
+    if(viewedTab==='history'){
+      return `<section class="dash-card"><div class="dash-card-head"><h2>@${esc(u.username)}'s Submitted Problems</h2><span>${history.length} recent solved</span></div>${historyHtml(history,`@${u.username} hasn't submitted any solved problems yet.`)}</section>`;
+    }
+    if(viewedTab==='following'||viewedTab==='followers'){
+      const list=viewedTab==='following'?following:followers;
+      const title=viewedTab==='following'?'Following':'Followers';
+      return `<section class="dash-card">
+        <div class="dash-card-head"><h2>${title} (${list.length})</h2></div>
+        ${list.length?`<div class="lc-friend-list">${list.map(friendRowHtml).join('')}</div>`:`<div class="empty">No ${title.toLowerCase()} yet.</div>`}
+      </section>`;
+    }
+    return `
+      <div class="lc-analytics-top">
+        <section class="lc-donut-card">
+          <div class="dash-card-head" style="margin:0">
+            <h2>Solved Problems (DSA Master Sheet)</h2>
+            <span>${dsaPct}%</span>
+          </div>
+          <div class="lc-donut-body">
+            <div class="lc-ring-lg" aria-label="${dsaPct}% DSA solved">
+              <svg viewBox="0 0 108 108">
+                <circle class="lc-ring-bg" cx="54" cy="54" r="${ringR}"/>
+                <circle class="lc-ring-fg" cx="54" cy="54" r="${ringR}" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"/>
+              </svg>
+              <div class="lc-ring-center"><strong>${st.dsa.solved}</strong><small>/ ${st.dsa.total} Solved</small></div>
+            </div>
+            <div class="lc-diff-bars">
+              ${(st.dsa.byLevel||[]).map(d=>{
+                const pct=d.total?Math.round(100*d.solved/d.total):0;
+                return `<div class="lc-diff-btn" style="cursor:default">
+                  <div class="lc-diff-top">
+                    <span class="level ${d.level.toLowerCase()}">${esc(LABEL[d.level]||d.level)}</span>
+                    <strong>${d.solved} <span>/ ${d.total}</span></strong>
+                  </div>
+                  <div class="lc-bar-track"><i class="${d.level.toLowerCase()}" style="width:${pct}%"></i></div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </section>
+
+        <section class="lc-donut-card">
+          <div class="dash-card-head" style="margin:0">
+            <h2>Total Questions Solved</h2>
+            <span>${combinedPct}%</span>
+          </div>
+          <div class="lc-prof-stats" style="border-top:0;padding-top:0">
+            <div class="lc-prof-stat-row"><span>All Tracks Combined</span><strong>${st.combinedSolved} / ${st.combinedTotal}</strong></div>
+            <div class="lc-prof-stat-row"><span>DSA Master Sheet</span><strong>${st.dsa.solved} / ${st.dsa.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Company Wise</span><strong>${st.company.solved} / ${st.company.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Codeforces Ladder</span><strong>${st.cp.solved} / ${st.cp.total}</strong></div>
+          </div>
+        </section>
+      </div>
+
+      ${heatmapHtml(heatmap)}
+
+      <section class="dash-card">
+        <div class="dash-card-head">
+          <h2>Last Submitted Problems</h2>
+          <button class="text-button" id="uprof-all-history" style="font-size:12px">View all (${history.length}) →</button>
+        </div>
+        ${historyHtml(history.slice(0,10),`@${u.username} hasn't submitted any solved problems yet.`)}
+      </section>
+    `;
+  })();
+
+  $('content').innerHTML=`
+    <button class="comp-back" id="back-my-profile">← Back to My Profile</button>
+    <div class="lc-profile-grid">
+      <aside class="lc-prof-side">
+        <section class="lc-prof-card">
+          <div class="lc-prof-identity">
+            <div class="lc-avatar-lg">${esc(initial)}</div>
+            <div style="min-width:0">
+              <h1>@${esc(u.username)}</h1>
+              <small>${st.combinedSolved} total problems solved</small>
+            </div>
+          </div>
+          <div class="lc-follow-strip">
+            <button type="button" class="lc-follow-stat ${viewedTab==='following'?'active':''}" data-uprof-tab="following"><strong>${u.followingCount}</strong><span>Following</span></button>
+            <button type="button" class="lc-follow-stat ${viewedTab==='followers'?'active':''}" data-uprof-tab="followers"><strong>${u.followersCount}</strong><span>Followers</span></button>
+          </div>
+          ${u.isSelf?'':`<button type="button" class="lc-follow-btn ${u.isFollowing?'is-following':''}" id="uprof-follow" style="width:100%;padding:9px 12px">${u.isFollowing?'Following ✓':'+ Follow'}</button>`}
+          <div class="lc-prof-stats">
+            <div class="lc-prof-stat-row"><span>All Tracks Solved</span><strong>${st.combinedSolved} / ${st.combinedTotal}</strong></div>
+            <div class="lc-prof-stat-row"><span>DSA Master Sheet</span><strong>${st.dsa.solved} / ${st.dsa.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Company Wise</span><strong>${st.company.solved} / ${st.company.total}</strong></div>
+            <div class="lc-prof-stat-row"><span>Codeforces Ladder</span><strong>${st.cp.solved} / ${st.cp.total}</strong></div>
+          </div>
+        </section>
+      </aside>
+
+      <div class="lc-prof-main">
+        <div class="lc-prof-tabs" role="tablist" aria-label="User profile sections">
+          <button type="button" class="lc-prof-tab ${viewedTab==='overview'?'active':''}" data-uprof-tab="overview">Overview</button>
+          <button type="button" class="lc-prof-tab ${viewedTab==='history'?'active':''}" data-uprof-tab="history">History <span class="cnt">${history.length}</span></button>
+          <button type="button" class="lc-prof-tab ${viewedTab==='following'?'active':''}" data-uprof-tab="following">Following <span class="cnt">${u.followingCount}</span></button>
+          <button type="button" class="lc-prof-tab ${viewedTab==='followers'?'active':''}" data-uprof-tab="followers">Followers <span class="cnt">${u.followersCount}</span></button>
+        </div>
+        ${tabBody}
+      </div>
+    </div>
+  `;
+
+  $('back-my-profile').onclick=()=>navigate('profile');
+  document.querySelectorAll('[data-uprof-tab]').forEach(b=>b.onclick=()=>{viewedTab=b.dataset.uprofTab;userProfilePage()});
+  if($('uprof-all-history'))$('uprof-all-history').onclick=()=>{viewedTab='history';userProfilePage()};
+  if($('uprof-follow'))$('uprof-follow').onclick=()=>toggleFollowUser(u.username,u.isFollowing);
+  bindUserCards();
 }
 
 function companiesPage(){
@@ -1178,7 +1527,7 @@ async function save(id,patch){
   if(page==='sheet'||page==='master-sheet')drawTopics();
   try{
     const p=await api('progress/'+id,{method:'PUT',body:JSON.stringify(next)});
-    if(loadedUser===user){progress.set(id,p);toast('Progress saved.')}
+    if(loadedUser===user){progress.set(id,p);socialData=null;toast('Progress saved.')}
   }catch(e){if(loadedUser===user)toast(e.message)}
   finally{
     if(loadedUser===user){
@@ -1368,6 +1717,7 @@ async function saveCompanyProgress(slug,id,patch){
           companyProgressAll.push({...prob,company_name:cached.company.name,category_name:catName,...saved});
         }
       }
+      socialData=null;
       toast('Progress saved.');
     }
   }catch(e){if(loadedUser===user)toast(e.message)}
@@ -1638,6 +1988,7 @@ async function saveCpProgress(key,id,patch){
           });
         }
       }
+      socialData=null;
       toast('Progress saved.');
     }
   }catch(e){if(loadedUser===user)toast(e.message)}
@@ -1746,6 +2097,7 @@ function render(){
   sidebar();
   if(page==='home')home();
   else if(page==='profile')profilePage();
+  else if(page==='user-profile')userProfilePage();
   else if(page==='companies')companiesPage();
   else if(page==='company')companyPage();
   else if(page==='cp')cpPage();

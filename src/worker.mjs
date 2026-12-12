@@ -100,7 +100,167 @@ async function ensureUserSchema(db) {
     await db.prepare('ALTER TABLE dsa_users ADD COLUMN username text').run();
     await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_dsa_users_username ON dsa_users(username)').run();
   }
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS dsa_follows (
+       follower_id text not null references dsa_users(id) on delete cascade,
+       following_id text not null references dsa_users(id) on delete cascade,
+       created_at text not null default (datetime('now')),
+       primary key(follower_id, following_id),
+       check(follower_id != following_id)
+     )`
+  ).run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_dsa_follows_following ON dsa_follows(following_id)').run();
   checkedUserSchemas.add(db);
+}
+
+const DSA_LEVELS = ['Foundation', 'Easy', 'Intermediate', 'Advanced', 'Expert'];
+
+async function getUserActivity(db, targetUserId) {
+  const [dsaRes, compRes, cpRes] = await Promise.all([
+    db.prepare(
+      `SELECT pr.problem_id, pr.updated_at AS solved_at, p.title, p.url, p.level, p.pattern,
+              cat.name AS category_name
+       FROM dsa_progress pr
+       JOIN dsa_problems p ON p.id = pr.problem_id
+       JOIN dsa_categories cat ON cat.id = p.category_id
+       WHERE pr.user_id = ? AND pr.status = 'Solved'
+       ORDER BY pr.updated_at DESC LIMIT 1000`
+    ).bind(targetUserId).all(),
+    db.prepare(
+      `SELECT pr.problem_id, pr.updated_at AS solved_at, p.title, p.url, p.level, p.difficulty,
+              p.pattern, p.section, c.name AS company_name, cat.name AS category_name
+       FROM dsa_company_progress pr
+       JOIN dsa_company_problems p ON p.id = pr.problem_id
+       JOIN dsa_companies c ON c.slug = p.company_slug
+       JOIN dsa_company_categories cat ON cat.company_slug = p.company_slug AND cat.id = p.category_id
+       WHERE pr.user_id = ? AND pr.status = 'Solved'
+       ORDER BY pr.updated_at DESC LIMIT 2000`
+    ).bind(targetUserId).all(),
+    db.prepare(
+      `SELECT pr.problem_id, pr.updated_at AS solved_at, p.title, p.url, p.level, p.difficulty,
+              p.pattern, p.rating, p.codeforces_id, p.is_reserve, pl.name AS platform_name,
+              cat.name AS category_name
+       FROM dsa_cp_progress pr
+       JOIN dsa_cp_problems p ON p.id = pr.problem_id
+       JOIN dsa_cp_sheets sh ON sh.id = p.sheet_id
+       JOIN dsa_cp_platforms pl ON pl.slug = sh.platform_slug
+       JOIN dsa_cp_categories cat ON cat.sheet_id = p.sheet_id AND cat.id = p.category_id
+       WHERE pr.user_id = ? AND pr.status = 'Solved'
+       ORDER BY pr.updated_at DESC LIMIT 2000`
+    ).bind(targetUserId).all()
+  ]);
+
+  const dsaRows = dsaRes.results || [];
+  const compRows = compRes.results || [];
+  const cpRows = cpRes.results || [];
+
+  const heatmap = {};
+  const addDay = iso => {
+    const day = String(iso || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day)) heatmap[day] = (heatmap[day] || 0) + 1;
+  };
+
+  const history = [];
+  for (const r of dsaRows) {
+    addDay(r.solved_at);
+    history.push({
+      problem_id: r.problem_id,
+      title: r.title,
+      url: r.url,
+      track: 'DSA Master Sheet',
+      category_name: r.category_name,
+      pattern: r.pattern,
+      level: r.level,
+      difficulty: r.level,
+      solved_at: r.solved_at
+    });
+  }
+  for (const r of compRows) {
+    addDay(r.solved_at);
+    history.push({
+      problem_id: r.problem_id,
+      title: r.title,
+      url: r.url,
+      track: `${r.company_name} · ${r.section}`,
+      category_name: r.category_name,
+      pattern: r.pattern,
+      level: r.level,
+      difficulty: r.difficulty || r.level,
+      solved_at: r.solved_at
+    });
+  }
+  for (const r of cpRows) {
+    addDay(r.solved_at);
+    history.push({
+      problem_id: r.problem_id,
+      title: r.codeforces_id ? `${r.title} (CF ${r.codeforces_id})` : r.title,
+      url: r.url,
+      track: `${r.platform_name} · ${r.rating}`,
+      category_name: r.category_name,
+      pattern: r.pattern,
+      level: r.level,
+      difficulty: r.difficulty || r.level,
+      solved_at: r.solved_at
+    });
+  }
+
+  history.sort((a, b) => String(b.solved_at || '').localeCompare(String(a.solved_at || '')));
+
+  const cpMainSolved = cpRows.filter(r => !r.is_reserve).length;
+  return {
+    heatmap,
+    history: history.slice(0, 60),
+    counts: {
+      dsaSolved: dsaRows.length,
+      companySolved: compRows.length,
+      cpSolved: cpMainSolved,
+      cpTotalSolved: cpRows.length,
+      combinedSolved: dsaRows.length + compRows.length + cpMainSolved
+    },
+    dsaSolvedByLevel: DSA_LEVELS.reduce((acc, lv) => {
+      acc[lv] = dsaRows.filter(r => r.level === lv).length;
+      return acc;
+    }, {})
+  };
+}
+
+async function getFollowLists(db, targetUserId, viewerUserId) {
+  const [followersRes, followingRes] = await Promise.all([
+    db.prepare(
+      `SELECT u.id, u.username,
+              (SELECT COUNT(*) FROM dsa_progress dp WHERE dp.user_id = u.id AND dp.status = 'Solved') +
+              (SELECT COUNT(*) FROM dsa_company_progress dcp WHERE dcp.user_id = u.id AND dcp.status = 'Solved') +
+              (SELECT COUNT(*) FROM dsa_cp_progress dcpp JOIN dsa_cp_problems p ON p.id = dcpp.problem_id WHERE dcpp.user_id = u.id AND dcpp.status = 'Solved' AND p.is_reserve = 0) AS solved_count,
+              EXISTS(SELECT 1 FROM dsa_follows vf WHERE vf.follower_id = ? AND vf.following_id = u.id) AS is_following
+       FROM dsa_follows f
+       JOIN dsa_users u ON u.id = f.follower_id
+       WHERE f.following_id = ?
+       ORDER BY f.created_at DESC LIMIT 200`
+    ).bind(viewerUserId, targetUserId).all(),
+    db.prepare(
+      `SELECT u.id, u.username,
+              (SELECT COUNT(*) FROM dsa_progress dp WHERE dp.user_id = u.id AND dp.status = 'Solved') +
+              (SELECT COUNT(*) FROM dsa_company_progress dcp WHERE dcp.user_id = u.id AND dcp.status = 'Solved') +
+              (SELECT COUNT(*) FROM dsa_cp_progress dcpp JOIN dsa_cp_problems p ON p.id = dcpp.problem_id WHERE dcpp.user_id = u.id AND dcpp.status = 'Solved' AND p.is_reserve = 0) AS solved_count,
+              EXISTS(SELECT 1 FROM dsa_follows vf WHERE vf.follower_id = ? AND vf.following_id = u.id) AS is_following
+       FROM dsa_follows f
+       JOIN dsa_users u ON u.id = f.following_id
+       WHERE f.follower_id = ?
+       ORDER BY f.created_at DESC LIMIT 200`
+    ).bind(viewerUserId, targetUserId).all()
+  ]);
+
+  const mapRow = r => ({
+    id: r.id,
+    username: r.username || null,
+    solvedCount: Number(r.solved_count || 0),
+    isFollowing: Boolean(r.is_following),
+    isSelf: r.id === viewerUserId
+  });
+  return {
+    followers: (followersRes.results || []).map(mapRow),
+    following: (followingRes.results || []).map(mapRow)
+  };
 }
 
 function normalizeUsername(raw) {
@@ -496,7 +656,10 @@ export default {
            ON CONFLICT(user_id, problem_id) DO UPDATE SET
              status = excluded.status,
              bookmarked = excluded.bookmarked,
-             updated_at = excluded.updated_at
+             updated_at = CASE
+               WHEN excluded.status = 'Solved' AND dsa_progress.status = 'Solved' THEN dsa_progress.updated_at
+               ELSE excluded.updated_at
+             END
            RETURNING problem_id, status, bookmarked`
         ).bind(auth.user.id, match[1], b.status, b.bookmarked ? 1 : 0, now).first();
         return json({
@@ -648,7 +811,10 @@ export default {
              status = excluded.status,
              bookmarked = excluded.bookmarked,
              revision = excluded.revision,
-             updated_at = excluded.updated_at
+             updated_at = CASE
+               WHEN excluded.status = 'Solved' AND dsa_company_progress.status = 'Solved' THEN dsa_company_progress.updated_at
+               ELSE excluded.updated_at
+             END
            RETURNING problem_id, status, bookmarked, revision`
         ).bind(auth.user.id, compProgMatch[1], b.status, b.bookmarked ? 1 : 0, rev ? 1 : 0, now).first();
         return json({
@@ -797,7 +963,10 @@ export default {
              status = excluded.status,
              bookmarked = excluded.bookmarked,
              revision = excluded.revision,
-             updated_at = excluded.updated_at
+             updated_at = CASE
+               WHEN excluded.status = 'Solved' AND dsa_cp_progress.status = 'Solved' THEN dsa_cp_progress.updated_at
+               ELSE excluded.updated_at
+             END
            RETURNING problem_id, status, bookmarked, revision`
         ).bind(auth.user.id, cpProgMatch[1], b.status, b.bookmarked ? 1 : 0, rev ? 1 : 0, now).first();
         return json({
@@ -805,6 +974,146 @@ export default {
           status: saved.status,
           bookmarked: Boolean(saved.bookmarked),
           revision: Boolean(saved.revision)
+        });
+      }
+
+      if (path === '/api/social' && request.method === 'GET') {
+        const [activity, follows] = await Promise.all([
+          getUserActivity(env.DB, auth.user.id),
+          getFollowLists(env.DB, auth.user.id, auth.user.id)
+        ]);
+        return json({
+          followersCount: follows.followers.length,
+          followingCount: follows.following.length,
+          followers: follows.followers,
+          following: follows.following,
+          heatmap: activity.heatmap,
+          history: activity.history
+        });
+      }
+
+      if (path === '/api/users/search' && request.method === 'GET') {
+        const rawQ = (url.searchParams.get('q') || '').trim().toLowerCase();
+        const escaped = rawQ.replace(/[\\%_]/g, '\\$&');
+        const rows = rawQ
+          ? (await env.DB.prepare(
+              `SELECT u.id, u.username,
+                      (SELECT COUNT(*) FROM dsa_progress dp WHERE dp.user_id = u.id AND dp.status = 'Solved') +
+                      (SELECT COUNT(*) FROM dsa_company_progress dcp WHERE dcp.user_id = u.id AND dcp.status = 'Solved') +
+                      (SELECT COUNT(*) FROM dsa_cp_progress dcpp JOIN dsa_cp_problems p ON p.id = dcpp.problem_id WHERE dcpp.user_id = u.id AND dcpp.status = 'Solved' AND p.is_reserve = 0) AS solved_count,
+                      (SELECT COUNT(*) FROM dsa_follows f1 WHERE f1.following_id = u.id) AS followers_count,
+                      (SELECT COUNT(*) FROM dsa_follows f2 WHERE f2.follower_id = u.id) AS following_count,
+                      EXISTS(SELECT 1 FROM dsa_follows vf WHERE vf.follower_id = ? AND vf.following_id = u.id) AS is_following
+               FROM dsa_users u
+               WHERE u.username IS NOT NULL AND u.username LIKE ? ESCAPE '\\'
+               ORDER BY CASE WHEN u.username = ? THEN 0 WHEN u.username LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, u.username ASC
+               LIMIT 15`
+            ).bind(auth.user.id, `%${escaped}%`, rawQ, `${escaped}%`).all()).results || []
+          : (await env.DB.prepare(
+              `SELECT u.id, u.username,
+                      (SELECT COUNT(*) FROM dsa_progress dp WHERE dp.user_id = u.id AND dp.status = 'Solved') +
+                      (SELECT COUNT(*) FROM dsa_company_progress dcp WHERE dcp.user_id = u.id AND dcp.status = 'Solved') +
+                      (SELECT COUNT(*) FROM dsa_cp_progress dcpp JOIN dsa_cp_problems p ON p.id = dcpp.problem_id WHERE dcpp.user_id = u.id AND dcpp.status = 'Solved' AND p.is_reserve = 0) AS solved_count,
+                      (SELECT COUNT(*) FROM dsa_follows f1 WHERE f1.following_id = u.id) AS followers_count,
+                      (SELECT COUNT(*) FROM dsa_follows f2 WHERE f2.follower_id = u.id) AS following_count,
+                      EXISTS(SELECT 1 FROM dsa_follows vf WHERE vf.follower_id = ? AND vf.following_id = u.id) AS is_following
+               FROM dsa_users u
+               WHERE u.username IS NOT NULL AND u.id != ?
+               ORDER BY solved_count DESC, u.username ASC
+               LIMIT 12`
+            ).bind(auth.user.id, auth.user.id).all()).results || [];
+
+        return json({
+          users: rows.map(r => ({
+            id: r.id,
+            username: r.username,
+            solvedCount: Number(r.solved_count || 0),
+            followersCount: Number(r.followers_count || 0),
+            followingCount: Number(r.following_count || 0),
+            isFollowing: Boolean(r.is_following),
+            isSelf: r.id === auth.user.id
+          }))
+        });
+      }
+
+      const userMatch = path.match(/^\/api\/users\/([a-zA-Z0-9_.-]+)$/);
+      if (userMatch && request.method === 'GET') {
+        const uname = normalizeUsername(userMatch[1]);
+        if (!uname || uname === 'search') return error('User not found.', 404);
+        const target = await env.DB.prepare('SELECT id, username, created_at FROM dsa_users WHERE username = ? LIMIT 1')
+          .bind(uname).first();
+        if (!target) return error('User not found.', 404);
+
+        const [activity, follows, followCheck, dsaTotRes, levelTotRes, compTotRes, cpTotRes] = await Promise.all([
+          getUserActivity(env.DB, target.id),
+          getFollowLists(env.DB, target.id, auth.user.id),
+          env.DB.prepare('SELECT 1 AS ok FROM dsa_follows WHERE follower_id = ? AND following_id = ? LIMIT 1')
+            .bind(auth.user.id, target.id).first(),
+          env.DB.prepare('SELECT COUNT(*) AS cnt FROM dsa_problems').first(),
+          env.DB.prepare('SELECT level, COUNT(*) AS cnt FROM dsa_problems GROUP BY level').all(),
+          env.DB.prepare('SELECT COALESCE(SUM(total_count), 0) AS cnt FROM dsa_companies').first(),
+          env.DB.prepare('SELECT COALESCE(SUM(total_count), 0) AS cnt FROM dsa_cp_sheets').first()
+        ]);
+
+        const levelTotalsMap = new Map((levelTotRes.results || []).map(r => [r.level, Number(r.cnt || 0)]));
+        const dsaTotal = Number(dsaTotRes?.cnt || 566);
+        const companyTotal = Number(compTotRes?.cnt || 0);
+        const cpTotal = Number(cpTotRes?.cnt || 0);
+
+        return json({
+          user: {
+            id: target.id,
+            username: target.username,
+            created_at: target.created_at,
+            isSelf: target.id === auth.user.id,
+            isFollowing: Boolean(followCheck),
+            followersCount: follows.followers.length,
+            followingCount: follows.following.length
+          },
+          stats: {
+            combinedSolved: activity.counts.combinedSolved,
+            combinedTotal: dsaTotal + companyTotal + cpTotal,
+            dsa: {
+              solved: activity.counts.dsaSolved,
+              total: dsaTotal,
+              byLevel: DSA_LEVELS.map(lv => ({
+                level: lv,
+                solved: activity.dsaSolvedByLevel[lv] || 0,
+                total: levelTotalsMap.get(lv) || 0
+              }))
+            },
+            company: { solved: activity.counts.companySolved, total: companyTotal },
+            cp: { solved: activity.counts.cpSolved, total: cpTotal }
+          },
+          heatmap: activity.heatmap,
+          history: activity.history,
+          followers: follows.followers,
+          following: follows.following
+        });
+      }
+
+      const followMatch = path.match(/^\/api\/users\/([a-zA-Z0-9_.-]+)\/follow$/);
+      if (followMatch && (request.method === 'POST' || request.method === 'DELETE')) {
+        const uname = normalizeUsername(followMatch[1]);
+        if (!uname) return error('User not found.', 404);
+        const target = await env.DB.prepare('SELECT id, username FROM dsa_users WHERE username = ? LIMIT 1')
+          .bind(uname).first();
+        if (!target) return error('User not found.', 404);
+        if (target.id === auth.user.id) return error('You cannot follow yourself.', 400);
+
+        if (request.method === 'POST') {
+          await env.DB.prepare('INSERT INTO dsa_follows (follower_id, following_id) VALUES (?, ?) ON CONFLICT DO NOTHING')
+            .bind(auth.user.id, target.id).run();
+        } else {
+          await env.DB.prepare('DELETE FROM dsa_follows WHERE follower_id = ? AND following_id = ?')
+            .bind(auth.user.id, target.id).run();
+        }
+        const cntRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM dsa_follows WHERE following_id = ?')
+          .bind(target.id).first();
+        return json({
+          username: target.username,
+          following: request.method === 'POST',
+          followersCount: Number(cntRow?.cnt || 0)
         });
       }
 

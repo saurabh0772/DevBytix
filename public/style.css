@@ -686,6 +686,135 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .topic-mini-prog { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .topic-mini-prog .meter { width: 58px; margin: 0; }
 
+/* Profile Follow Stats, Tabs, Heatmap, History & Friend Search */
+.lc-follow-strip {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+}
+.lc-follow-stat {
+  border: 1px solid var(--border); background: var(--panel-2); border-radius: 8px;
+  padding: 8px 10px; text-align: center; color: var(--text); transition: border-color 0.15s, background 0.15s;
+}
+.lc-follow-stat:hover, .lc-follow-stat.active { border-color: var(--accent); background: var(--panel-hover); }
+.lc-follow-stat strong { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
+.lc-follow-stat span { font-size: 11px; color: var(--muted); }
+
+.lc-prof-tabs {
+  display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border);
+  padding-bottom: 0; overflow-x: auto;
+}
+.lc-prof-tab {
+  border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
+  padding: 10px 14px; font-size: 13.5px; font-weight: 600; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 6px; transition: color 0.15s, border-color 0.15s;
+}
+.lc-prof-tab:hover { color: var(--text); }
+.lc-prof-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.lc-prof-tab .cnt {
+  font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--panel-2); color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.lc-prof-tab.active .cnt { background: var(--accent-soft); color: var(--accent); }
+
+/* Submission Heatmap (LeetCode Green Scale) */
+.lc-heatmap-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px;
+  display: grid; gap: 12px; box-shadow: var(--shadow);
+}
+.lc-hm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.lc-hm-head h2 { font-size: 14.5px; font-weight: 650; }
+.lc-hm-head strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.lc-hm-metrics { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.lc-hm-metrics b { color: var(--text); font-weight: 650; }
+.lc-hm-scroll { overflow-x: auto; padding-bottom: 4px; }
+.lc-hm-wrap { display: inline-grid; grid-template-columns: 28px auto; gap: 6px; align-items: start; }
+.lc-hm-months {
+  grid-column: 2; display: grid; grid-auto-flow: column; grid-auto-columns: 11px; gap: 3px;
+  font-size: 10px; color: var(--dim); height: 14px; align-items: center;
+}
+.lc-hm-months span { white-space: nowrap; overflow: visible; }
+.lc-hm-days {
+  display: grid; grid-template-rows: repeat(7, 11px); gap: 3px;
+  font-size: 10px; color: var(--dim); align-items: center; padding-right: 4px;
+}
+.lc-hm-grid {
+  display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 11px); grid-auto-columns: 11px; gap: 3px;
+}
+.lc-hm-cell {
+  width: 11px; height: 11px; border-radius: 2px; background: var(--track);
+}
+.lc-hm-cell.pad { background: transparent; }
+.lc-hm-cell.lvl-1 { background: #0e4429; }
+.lc-hm-cell.lvl-2 { background: #006d32; }
+.lc-hm-cell.lvl-3 { background: #26a641; }
+.lc-hm-cell.lvl-4 { background: #39d353; }
+[data-theme="light"] .lc-hm-cell.lvl-1 { background: #9be9a8; }
+[data-theme="light"] .lc-hm-cell.lvl-2 { background: #40c463; }
+[data-theme="light"] .lc-hm-cell.lvl-3 { background: #30a14e; }
+[data-theme="light"] .lc-hm-cell.lvl-4 { background: #216e39; }
+.lc-hm-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--dim); }
+.lc-hm-legend { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.lc-hm-legend .lc-hm-cell { display: inline-block; }
+
+/* Submitted Problem History */
+.lc-hist-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.lc-hist-row {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto;
+  align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--border);
+}
+.lc-hist-row:first-child { border-top: 0; }
+.lc-hist-row:nth-child(even) { background: var(--row-alt); }
+.lc-hist-row:hover { background: var(--panel-hover); }
+.lc-hist-check {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--lc-solved); color: #fff;
+  display: grid; place-items: center;
+}
+.lc-hist-check svg { width: 11px; height: 11px; }
+.lc-hist-main { min-width: 0; }
+.lc-hist-main a { display: block; font-size: 13.5px; font-weight: 550; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-hist-main a:hover { color: var(--accent); }
+.lc-hist-sub { font-size: 11.5px; color: var(--dim); display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.lc-hist-time { font-size: 11.5px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Friend Search & Followers / Following Lists */
+.lc-friend-search-box {
+  display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--border-strong);
+  border-radius: 8px; padding: 2px 10px;
+}
+.lc-friend-search-box:focus-within { border-color: var(--accent); }
+.lc-friend-search-box svg { width: 14px; height: 14px; color: var(--dim); flex-shrink: 0; }
+.lc-friend-search-box input { border: 0; background: transparent; padding: 7px 2px; width: 100%; font-size: 13px; color: var(--text); outline: none; }
+.lc-friend-list { display: grid; gap: 8px; }
+.lc-friend-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 8px;
+}
+.lc-friend-row:hover { border-color: var(--border-strong); background: var(--panel-hover); }
+.lc-friend-link {
+  display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
+  border: 0; background: transparent; padding: 0; text-align: left; color: var(--text);
+}
+.lc-friend-av {
+  width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 700;
+}
+.lc-friend-info { min-width: 0; }
+.lc-friend-info strong { display: block; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-friend-info small { display: block; font-size: 11.5px; color: var(--dim); }
+.lc-follow-btn {
+  padding: 6px 12px; border-radius: 7px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  border: 0; background: var(--accent); color: #1a1a1a; transition: background 0.15s;
+}
+.lc-follow-btn:hover { background: var(--accent-hover); }
+.lc-follow-btn.is-following {
+  border: 1px solid var(--border-strong); background: var(--panel); color: var(--text);
+}
+.lc-follow-btn.is-following:hover { border-color: var(--lc-hard); color: var(--lc-hard); }
+
+@media (max-width: 720px) {
+  .lc-hist-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .lc-hist-time { grid-column: 2; }
+}
+
 .lc-footer { border-top: 1px solid var(--border); background: var(--panel); margin-top: 24px; }
 .footer-inner {
   max-width: 1240px; margin: 0 auto; padding: 22px 24px;

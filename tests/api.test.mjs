@@ -419,3 +419,80 @@ test('Competitive Programming Codeforces NewBie to Expert Sheet APIs, progress &
   assert.equal(cpAfter[0].problem_id, 'CF-230A');
   assert.equal(cpAfter[0].revision, true);
 });
+
+test('Social following/followers, username search, public user profile, history (solved only) & heatmap', async () => {
+  const env = { DB: createD1Adapter() };
+
+  // Unauthenticated social endpoints return 401
+  assert.equal((await worker.fetch(req('social'), env)).status, 401);
+  assert.equal((await worker.fetch(req('users/search?q=ali'), env)).status, 401);
+
+  const u1 = await worker.fetch(req('auth/signup', 'POST', { username: 'alice_cp', email: 'alice@example.com', password: 'password123' }), env);
+  const c1 = cookieFrom(u1);
+  const u2 = await worker.fetch(req('auth/signup', 'POST', { username: 'bob_dsa', email: 'bob@example.com', password: 'password123' }), env);
+  const c2 = cookieFrom(u2);
+
+  // Alice solves 1 DSA problem, 1 Infosys problem, 1 Codeforces problem, and marks 1 DSA problem as Attempted
+  await worker.fetch(req('progress/DSA-0001', 'PUT', { status: 'Solved', bookmarked: false }, c1), env);
+  await worker.fetch(req('progress/DSA-0002', 'PUT', { status: 'Attempted', bookmarked: true }, c1), env);
+  await worker.fetch(req('company-progress/INFOSYS-0001', 'PUT', { status: 'Solved', bookmarked: false, revision: false }, c1), env);
+  await worker.fetch(req('cp-progress/CF-230A', 'PUT', { status: 'Solved', bookmarked: false, revision: false }, c1), env);
+
+  // Social summary for Alice: history has ONLY 3 Solved problems (Attempted DSA-0002 excluded)
+  const socialRes = await worker.fetch(req('social', 'GET', undefined, c1), env);
+  assert.equal(socialRes.status, 200);
+  const social = await socialRes.json();
+  assert.equal(social.history.length, 3);
+  assert.ok(!social.history.some(h => h.problem_id === 'DSA-0002'));
+  const todayKey = new Date().toISOString().slice(0, 10);
+  assert.equal(social.heatmap[todayKey], 3);
+
+  // Bob searches for Alice by username (no email leak)
+  const searchRes = await worker.fetch(req('users/search?q=alice', 'GET', undefined, c2), env);
+  assert.equal(searchRes.status, 200);
+  const searchBody = await searchRes.json();
+  assert.equal(searchBody.users.length, 1);
+  assert.equal(searchBody.users[0].username, 'alice_cp');
+  assert.equal(searchBody.users[0].solvedCount, 3);
+  assert.equal(searchBody.users[0].isFollowing, false);
+  assert.equal(searchBody.users[0].email, undefined);
+
+  // Cannot follow self; unknown user returns 404
+  assert.equal((await worker.fetch(req('users/bob_dsa/follow', 'POST', undefined, c2), env)).status, 400);
+  assert.equal((await worker.fetch(req('users/nonexistent/follow', 'POST', undefined, c2), env)).status, 404);
+
+  // Bob follows Alice
+  const followRes = await worker.fetch(req('users/alice_cp/follow', 'POST', undefined, c2), env);
+  assert.equal(followRes.status, 200);
+  assert.deepEqual(await followRes.json(), { username: 'alice_cp', following: true, followersCount: 1 });
+
+  // Bob views Alice's public profile: sees stats, heatmap, last submitted problems, followers/following, and no email
+  const profRes = await worker.fetch(req('users/alice_cp', 'GET', undefined, c2), env);
+  assert.equal(profRes.status, 200);
+  const prof = await profRes.json();
+  assert.equal(prof.user.username, 'alice_cp');
+  assert.equal(prof.user.email, undefined);
+  assert.equal(prof.user.isFollowing, true);
+  assert.equal(prof.user.followersCount, 1);
+  assert.equal(prof.stats.combinedSolved, 3);
+  assert.equal(prof.stats.dsa.solved, 1);
+  assert.equal(prof.stats.company.solved, 1);
+  assert.equal(prof.stats.cp.solved, 1);
+  assert.equal(prof.history.length, 3);
+  assert.equal(prof.heatmap[todayKey], 3);
+  assert.equal(prof.followers.length, 1);
+  assert.equal(prof.followers[0].username, 'bob_dsa');
+
+  // Alice's social endpoint shows Bob in followers; Bob's shows Alice in following
+  const aliceSocial = await (await worker.fetch(req('social', 'GET', undefined, c1), env)).json();
+  assert.equal(aliceSocial.followersCount, 1);
+  assert.equal(aliceSocial.followers[0].username, 'bob_dsa');
+  const bobSocial = await (await worker.fetch(req('social', 'GET', undefined, c2), env)).json();
+  assert.equal(bobSocial.followingCount, 1);
+  assert.equal(bobSocial.following[0].username, 'alice_cp');
+
+  // Bob unfollows Alice
+  const unfollowRes = await worker.fetch(req('users/alice_cp/follow', 'DELETE', undefined, c2), env);
+  assert.equal(unfollowRes.status, 200);
+  assert.deepEqual(await unfollowRes.json(), { username: 'alice_cp', following: false, followersCount: 0 });
+});
