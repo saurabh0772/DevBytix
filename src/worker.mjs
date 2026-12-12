@@ -115,6 +115,55 @@ async function ensureUserSchema(db) {
 
 const DSA_LEVELS = ['Foundation', 'Easy', 'Intermediate', 'Advanced', 'Expert'];
 
+function utcDayKey(date = new Date()) {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function shiftUtcDayKey(dayKey, deltaDays) {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  return utcDayKey(new Date(Date.UTC(y, m - 1, d + deltaDays)));
+}
+
+function computeStreakStats(dayMap = {}, now = new Date()) {
+  const activeKeys = Object.entries(dayMap)
+    .filter(([k, v]) => /^\d{4}-\d{2}-\d{2}$/.test(k) && Number(v) > 0)
+    .map(([k]) => k)
+    .sort();
+
+  let maxStreak = 0;
+  let run = 0;
+  let prevKey = null;
+  for (const key of activeKeys) {
+    if (prevKey && key === shiftUtcDayKey(prevKey, 1)) run += 1;
+    else run = 1;
+    if (run > maxStreak) maxStreak = run;
+    prevKey = key;
+  }
+
+  const todayKey = utcDayKey(now);
+  const yesterdayKey = shiftUtcDayKey(todayKey, -1);
+  const solvedToday = Number(dayMap[todayKey] || 0);
+
+  let currentStreak = 0;
+  let cursor = solvedToday > 0 ? todayKey : (Number(dayMap[yesterdayKey] || 0) > 0 ? yesterdayKey : null);
+  while (cursor && Number(dayMap[cursor] || 0) > 0) {
+    currentStreak += 1;
+    cursor = shiftUtcDayKey(cursor, -1);
+  }
+
+  return {
+    currentStreak,
+    maxStreak,
+    activeDays: activeKeys.length,
+    solvedToday,
+    lastActiveDay: activeKeys.length ? activeKeys[activeKeys.length - 1] : null,
+    streakStatus: solvedToday > 0 ? 'active_today' : (currentStreak > 0 ? 'at_risk' : 'inactive')
+  };
+}
+
 async function getUserActivity(db, targetUserId) {
   const [dsaRes, compRes, cpRes] = await Promise.all([
     db.prepare(
@@ -209,6 +258,7 @@ async function getUserActivity(db, targetUserId) {
   const cpMainSolved = cpRows.filter(r => !r.is_reserve).length;
   return {
     heatmap,
+    streak: computeStreakStats(heatmap),
     history: history.slice(0, 60),
     counts: {
       dsaSolved: dsaRows.length,
@@ -484,6 +534,133 @@ export default {
         }));
         const cpPlatforms = buildCpPlatforms(platRes.results, sheetRes.results, cpSecRes.results);
         return json({ categories, totalProblems, companies, cpPlatforms });
+      }
+
+      if (path === '/api/leaderboard' && request.method === 'GET') {
+        await ensureUserSchema(env.DB);
+        const auth = await authenticate(request, env.DB);
+        const viewerId = auth.user?.id || null;
+        const sortParam = url.searchParams.get('sort') || 'solved';
+
+        const [usersRes, dsaAggRes, compAggRes, cpAggRes, followsRes] = await Promise.all([
+          env.DB.prepare('SELECT id, username, email, created_at FROM dsa_users LIMIT 5000').all(),
+          env.DB.prepare(
+            `SELECT user_id, substr(updated_at, 1, 10) AS day, COUNT(*) AS cnt
+             FROM dsa_progress WHERE status = 'Solved'
+             GROUP BY user_id, day LIMIT 50000`
+          ).all(),
+          env.DB.prepare(
+            `SELECT user_id, substr(updated_at, 1, 10) AS day, COUNT(*) AS cnt
+             FROM dsa_company_progress WHERE status = 'Solved'
+             GROUP BY user_id, day LIMIT 50000`
+          ).all(),
+          env.DB.prepare(
+            `SELECT pr.user_id, substr(pr.updated_at, 1, 10) AS day,
+                    SUM(CASE WHEN p.is_reserve = 0 THEN 1 ELSE 0 END) AS main_cnt,
+                    COUNT(*) AS all_cnt
+             FROM dsa_cp_progress pr
+             JOIN dsa_cp_problems p ON p.id = pr.problem_id
+             WHERE pr.status = 'Solved'
+             GROUP BY pr.user_id, day LIMIT 50000`
+          ).all(),
+          viewerId
+            ? env.DB.prepare('SELECT following_id FROM dsa_follows WHERE follower_id = ? LIMIT 5000').bind(viewerId).all()
+            : Promise.resolve({ results: [] })
+        ]);
+
+        const followingSet = new Set((followsRes.results || []).map(r => r.following_id));
+        const byUser = new Map();
+        const ensureUserStats = uid => {
+          let st = byUser.get(uid);
+          if (!st) {
+            st = { dsaSolved: 0, companySolved: 0, cpSolved: 0, dayMap: {} };
+            byUser.set(uid, st);
+          }
+          return st;
+        };
+        const addDayCount = (st, day, cnt) => {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(day || '') && Number(cnt) > 0) {
+            st.dayMap[day] = (st.dayMap[day] || 0) + Number(cnt);
+          }
+        };
+
+        for (const r of dsaAggRes.results || []) {
+          const st = ensureUserStats(r.user_id);
+          const cnt = Number(r.cnt || 0);
+          st.dsaSolved += cnt;
+          addDayCount(st, r.day, cnt);
+        }
+        for (const r of compAggRes.results || []) {
+          const st = ensureUserStats(r.user_id);
+          const cnt = Number(r.cnt || 0);
+          st.companySolved += cnt;
+          addDayCount(st, r.day, cnt);
+        }
+        for (const r of cpAggRes.results || []) {
+          const st = ensureUserStats(r.user_id);
+          st.cpSolved += Number(r.main_cnt || 0);
+          addDayCount(st, r.day, Number(r.all_cnt || 0));
+        }
+
+        const now = new Date();
+        const entries = (usersRes.results || []).map(u => {
+          const st = byUser.get(u.id) || { dsaSolved: 0, companySolved: 0, cpSolved: 0, dayMap: {} };
+          const streak = computeStreakStats(st.dayMap, now);
+          const solvedCount = st.dsaSolved + st.companySolved + st.cpSolved;
+          const displayName = u.username || (u.email ? String(u.email).split('@')[0] : 'learner');
+          return {
+            id: u.id,
+            username: u.username || null,
+            displayName,
+            solvedCount,
+            dsaSolved: st.dsaSolved,
+            companySolved: st.companySolved,
+            cpSolved: st.cpSolved,
+            currentStreak: streak.currentStreak,
+            maxStreak: streak.maxStreak,
+            activeDays: streak.activeDays,
+            solvedToday: streak.solvedToday,
+            lastActiveDay: streak.lastActiveDay,
+            streakStatus: streak.streakStatus,
+            isFollowing: viewerId ? followingSet.has(u.id) : false,
+            isSelf: viewerId ? u.id === viewerId : false
+          };
+        });
+
+        entries.sort((a, b) => {
+          if (sortParam === 'streak') {
+            return (b.currentStreak - a.currentStreak)
+              || (b.solvedCount - a.solvedCount)
+              || (b.maxStreak - a.maxStreak)
+              || (b.activeDays - a.activeDays)
+              || a.displayName.localeCompare(b.displayName);
+          }
+          if (sortParam === 'max_streak') {
+            return (b.maxStreak - a.maxStreak)
+              || (b.currentStreak - a.currentStreak)
+              || (b.solvedCount - a.solvedCount)
+              || (b.activeDays - a.activeDays)
+              || a.displayName.localeCompare(b.displayName);
+          }
+          return (b.solvedCount - a.solvedCount)
+            || (b.currentStreak - a.currentStreak)
+            || (b.maxStreak - a.maxStreak)
+            || (b.activeDays - a.activeDays)
+            || a.displayName.localeCompare(b.displayName);
+        });
+
+        const ranked = entries.map((entry, idx) => ({ rank: idx + 1, ...entry }));
+        const myEntry = viewerId ? (ranked.find(e => e.isSelf) || null) : null;
+        return json({
+          sort: ['streak', 'max_streak'].includes(sortParam) ? sortParam : 'solved',
+          summary: {
+            totalUsers: ranked.length,
+            activeStreaks: ranked.filter(e => e.currentStreak > 0).length,
+            solvedTodayUsers: ranked.filter(e => e.solvedToday > 0).length
+          },
+          myEntry,
+          users: ranked
+        });
       }
 
       if (path === '/api/auth/session' && request.method === 'GET') {
@@ -988,6 +1165,7 @@ export default {
           followers: follows.followers,
           following: follows.following,
           heatmap: activity.heatmap,
+          streak: activity.streak,
           history: activity.history
         });
       }
@@ -1086,6 +1264,7 @@ export default {
             cp: { solved: activity.counts.cpSolved, total: cpTotal }
           },
           heatmap: activity.heatmap,
+          streak: activity.streak,
           history: activity.history,
           followers: follows.followers,
           following: follows.following

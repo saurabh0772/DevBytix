@@ -25,6 +25,7 @@ const SEARCH_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const FILTER_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
 const EXPAND_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
 const SHUFFLE_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>';
+const FLAME_SVG='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.7 2.3c.2 2.4-.9 4.2-2.3 5.7-1.2 1.3-2.4 2.6-2.4 4.7a4 4 0 0 0 8 0c0-1.6-.8-2.9-1.6-4.1.9.4 2.1 1.4 2.9 2.7.5.9.8 2 .8 3.2A6.5 6.5 0 1 1 5.5 14c0-2.5 1.3-4.6 3.1-6.5 1.6-1.7 3.4-3.2 4.1-5.2Z"/></svg>';
 
 let cfg={googleEnabled:false,resetEnabled:false},cfgLoaded=false,currentUser=null,mode='signin',recovery=false,resetToken=null,loadedUser=null,loadingUser=null,loadGeneration=0,toastTimer;
 let guestTotalProblems=566,pendingRoute=null;
@@ -35,6 +36,7 @@ let compSection='Core',compFilters={query:'',topic:'all',difficulty:'all',platfo
 let cpPlatforms=[],cpSheetCache=new Map(),cpProgressAll=[],activeCpPlatform=null,activeCpSheetKey=null;
 let cpSection='Pupil',cpFilters={query:'',rating:'all',difficulty:'all',mode:'all',status:'all'},cpExpanded=new Set(),cpRevealed=new Set();
 let socialData=null,profileTab='overview',friendQuery='',friendResults=[],activeProfileUsername=null,viewedProfile=null,viewedTab='overview',friendSearchTimer;
+let leaderboardData=null,leaderboardSort='solved',leaderboardQuery='';
 let page='home',savedTab='all',sheetView='table',showAllTopics=false;
 let filters={query:'',topic:'all',level:'all',status:'all',sort:'learning'},showControls=true;
 
@@ -85,7 +87,7 @@ async function api(path,opts={}){
 function parseRoute(){
   let clean=location.pathname.replace(/^\/+|\/+$/g,'');
   if(!clean&&location.hash)clean=location.hash.replace(/^#\/?/,'').replace(/\/+$/,'');
-  if(clean==='sheet'||clean==='master-sheet'||clean==='saved'||clean==='companies'||clean==='cp'||clean==='profile')return {page:clean,slug:null};
+  if(clean==='sheet'||clean==='master-sheet'||clean==='saved'||clean==='companies'||clean==='cp'||clean==='leaderboard'||clean==='profile')return {page:clean,slug:null};
   if(clean==='master-dsa-sheet')return {page:'master-sheet',slug:null};
   const m=clean.match(/^companies\/([a-z0-9-]+)$/);
   if(m)return {page:'company',slug:m[1]};
@@ -129,7 +131,7 @@ async function load(user){
     cpPlatforms=[];cpSheetCache.clear();cpProgressAll=[];activeCpPlatform=null;activeCpSheetKey=null;
     pending.clear();expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
     cpExpanded.clear();cpRevealed.clear();
-    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';
+    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';leaderboardData=null;
     const generation=loadGeneration;
     show('loading');$('retry').hidden=true;$('loading-text').textContent='Preparing workspace…';
     try{
@@ -143,7 +145,7 @@ async function load(user){
       show('workspace');
       const route=parseRoute();
       if(route.page==='cp-platform')openCpPlatform(route.platformSlug,false);
-      else if(route.page==='companies'||route.page==='cp'||route.page==='home')navigate(route.page,false);
+      else if(route.page==='companies'||route.page==='cp'||route.page==='leaderboard'||route.page==='home')navigate(route.page,false);
       else{
         pendingRoute=route;
         navigate('home',false);
@@ -162,7 +164,7 @@ async function load(user){
     progress.clear();companyCache.clear();companyProgressAll=[];cpSheetCache.clear();cpProgressAll=[];pending.clear();
     expanded.clear();expandedPatterns.clear();compExpanded.clear();compPatterns.clear();
     cpExpanded.clear();cpRevealed.clear();loadedUser=null;
-    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';
+    socialData=null;viewedProfile=null;activeProfileUsername=null;friendQuery='';friendResults=[];profileTab='overview';viewedTab='overview';leaderboardData=null;
   }
   loadingUser=uid;const generation=++loadGeneration;
   show('loading');$('retry').hidden=true;$('loading-text').textContent='Loading your workspace…';
@@ -337,7 +339,7 @@ function navigate(p,push=true){
         ?`Workspace / Competitive Programming / ${cpPlatName} / ${cpSheetName}`
         :p==='user-profile'
           ?`Workspace / Profile / @${activeProfileUsername}`
-          :'Workspace / '+({home:'Explore',sheet:'Problems', 'master-sheet':'Master DSA Sheet',companies:'Company Wise',saved:'Saved & Revision',cp:'Competitive Programming',profile:'Profile'}[p]);
+          :'Workspace / '+({home:'Explore',sheet:'Problems', 'master-sheet':'Master DSA Sheet',companies:'Company Wise',saved:'Saved & Revision',cp:'Competitive Programming',leaderboard:'Leaderboard',profile:'Profile'}[p]);
   render();
   window.scrollTo(0,0);
 }
@@ -735,30 +737,111 @@ function bindQuickSearch(){
   clearBtn.onclick=()=>{searchInp.value='';runDashSearch();searchInp.focus()};
 }
 
-function isoLocalDay(d){
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+function utcDayKey(d=new Date()){
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
 }
 
-function heatmapHtml(heatmapObj={}){
-  const today=new Date();
-  today.setHours(0,0,0,0);
-  const end=new Date(today);
-  const start=new Date(today);
-  start.setDate(start.getDate()-364);
-  const padStart=start.getDay();
-  const gridStart=new Date(start);
-  gridStart.setDate(gridStart.getDate()-padStart);
+function shiftUtcDayKey(key,deltaDays){
+  const [y,m,d]=key.split('-').map(Number);
+  return utcDayKey(new Date(Date.UTC(y,m-1,d+deltaDays)));
+}
 
-  let totalYear=0,activeDays=0,maxStreak=0,curStreak=0;
+function computeStreakFromHeatmap(heatmapObj={}){
+  const keys=Object.entries(heatmapObj).filter(([k,v])=>/^\d{4}-\d{2}-\d{2}$/.test(k)&&Number(v)>0).map(([k])=>k).sort();
+  let maxStreak=0,run=0,prev=null;
+  for(const k of keys){
+    if(prev&&k===shiftUtcDayKey(prev,1))run++;
+    else run=1;
+    if(run>maxStreak)maxStreak=run;
+    prev=k;
+  }
+  const todayKey=utcDayKey(new Date());
+  const yestKey=shiftUtcDayKey(todayKey,-1);
+  const solvedToday=Number(heatmapObj[todayKey]||0);
+  let currentStreak=0;
+  let cur=solvedToday>0?todayKey:(Number(heatmapObj[yestKey]||0)>0?yestKey:null);
+  while(cur&&Number(heatmapObj[cur]||0)>0){currentStreak++;cur=shiftUtcDayKey(cur,-1)}
+  return {
+    currentStreak,
+    maxStreak,
+    activeDays:keys.length,
+    solvedToday,
+    lastActiveDay:keys.length?keys[keys.length-1]:null,
+    streakStatus:solvedToday>0?'active_today':(currentStreak>0?'at_risk':'inactive')
+  };
+}
+
+function streakSectionHtml(heatmapObj={},streakObj=null,isOwn=true,username=''){
+  const st=streakObj||computeStreakFromHeatmap(heatmapObj);
+  const todayKey=utcDayKey(new Date());
+  const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const weekDays=[];
+  for(let offset=6;offset>=0;offset--){
+    const key=shiftUtcDayKey(todayKey,-offset);
+    const [y,m,d]=key.split('-').map(Number);
+    const dt=new Date(Date.UTC(y,m-1,d));
+    const cnt=Number(heatmapObj[key]||0);
+    weekDays.push({
+      key,
+      label:DOW[dt.getUTCDay()],
+      dayNum:d,
+      cnt,
+      active:cnt>0,
+      isToday:offset===0
+    });
+  }
+  const badge=st.streakStatus==='active_today'
+    ?`<span class="lc-streak-badge active">Active today</span>`
+    :st.streakStatus==='at_risk'
+      ?`<span class="lc-streak-badge risk">${isOwn?'Solve 1 today to keep streak':'Active yesterday'}</span>`
+      :`<span class="lc-streak-badge">${isOwn?'Solve 1 today to start':'No active streak'}</span>`;
+  const plural=n=>n===1?'day':'days';
+  return `
+    <section class="lc-streak-card">
+      <div class="lc-streak-head">
+        <div class="lc-streak-title">
+          <span class="lc-flame-icon ${st.currentStreak>0?'lit':''}">${FLAME_SVG}</span>
+          <div>
+            <h2>${isOwn?'Coding Streak':`@${esc(username)}'s Streak`}</h2>
+            <p>${st.currentStreak>0?`${st.currentStreak}-${plural(st.currentStreak)} consecutive solving streak`:'Solve at least 1 problem daily to build a streak'}</p>
+          </div>
+        </div>
+        ${badge}
+      </div>
+      <div class="lc-streak-metrics">
+        <div class="lc-streak-stat accent"><small>Current Streak</small><strong>${st.currentStreak} <span>${plural(st.currentStreak)}</span></strong></div>
+        <div class="lc-streak-stat"><small>Max Streak</small><strong>${st.maxStreak} <span>${plural(st.maxStreak)}</span></strong></div>
+        <div class="lc-streak-stat"><small>Total Active Days</small><strong>${st.activeDays} <span>${plural(st.activeDays)}</span></strong></div>
+        <div class="lc-streak-stat"><small>Solved Today</small><strong>${st.solvedToday} <span>${st.solvedToday===1?'problem':'problems'}</span></strong></div>
+      </div>
+      <div class="lc-streak-week" aria-label="Last 7 days activity">
+        ${weekDays.map(w=>`
+          <div class="lc-streak-day ${w.active?'active':''} ${w.isToday?'today':''}" title="${esc(`${w.cnt} solved on ${w.key}`)}">
+            <span class="dow">${w.label}</span>
+            <span class="dot">${w.active?CHECK_SVG:w.dayNum}</span>
+          </div>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+function heatmapHtml(heatmapObj={},streakObj=null){
+  const now=new Date();
+  const end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()));
+  const start=new Date(end);
+  start.setUTCDate(start.getUTCDate()-364);
+  const padStart=start.getUTCDay();
+  const gridStart=new Date(start);
+  gridStart.setUTCDate(gridStart.getUTCDate()-padStart);
+
+  let totalYear=0;
   for(let i=0;i<365;i++){
     const d=new Date(start);
-    d.setDate(start.getDate()+i);
-    const key=isoLocalDay(d);
-    const cnt=Number(heatmapObj[key]||0);
-    totalYear+=cnt;
-    if(cnt>0){activeDays++;curStreak++;if(curStreak>maxStreak)maxStreak=curStreak}
-    else curStreak=0;
+    d.setUTCDate(start.getUTCDate()+i);
+    totalYear+=Number(heatmapObj[utcDayKey(d)]||0);
   }
+  const st=streakObj||computeStreakFromHeatmap(heatmapObj);
 
   const cells=[];
   const monthLabels=[];
@@ -769,22 +852,22 @@ function heatmapHtml(heatmapObj={}){
 
   for(let w=0;w<totalWeeks;w++){
     const weekStart=new Date(gridStart);
-    weekStart.setDate(gridStart.getDate()+w*7);
-    const m=weekStart.getMonth();
+    weekStart.setUTCDate(gridStart.getUTCDate()+w*7);
+    const m=weekStart.getUTCMonth();
     const label=weekStart>=start&&m!==lastMonth?MONTHS[m]:'';
     if(label)lastMonth=m;
     monthLabels.push(`<span>${label}</span>`);
     for(let r=0;r<7;r++){
       const d=new Date(gridStart);
-      d.setDate(gridStart.getDate()+w*7+r);
+      d.setUTCDate(gridStart.getUTCDate()+w*7+r);
       if(d<start||d>end){
         cells.push('<span class="lc-hm-cell pad"></span>');
         continue;
       }
-      const key=isoLocalDay(d);
+      const key=utcDayKey(d);
       const cnt=Number(heatmapObj[key]||0);
       const lvl=cnt===0?0:cnt===1?1:cnt<=2?2:cnt<=4?3:4;
-      const dateStr=d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+      const dateStr=d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
       const tip=`${cnt} submission${cnt===1?'':'s'} on ${dateStr}`;
       cells.push(`<span class="lc-hm-cell ${lvl?`lvl-${lvl}`:''}" title="${esc(tip)}" aria-label="${esc(tip)}"></span>`);
     }
@@ -795,8 +878,9 @@ function heatmapHtml(heatmapObj={}){
       <div class="lc-hm-head">
         <h2><strong>${totalYear}</strong> submission${totalYear===1?'':'s'} in the past one year</h2>
         <div class="lc-hm-metrics">
-          <span>Total active days: <b>${activeDays}</b></span>
-          <span>Max streak: <b>${maxStreak}</b></span>
+          <span>Current streak: <b>${st.currentStreak}</b></span>
+          <span>Total active days: <b>${st.activeDays}</b></span>
+          <span>Max streak: <b>${st.maxStreak}</b></span>
         </div>
       </div>
       <div class="lc-hm-scroll">
@@ -898,6 +982,7 @@ async function toggleFollowUser(username,currentlyFollowing){
   try{
     const res=await api(`users/${encodeURIComponent(username)}/follow`,{method:currentlyFollowing?'DELETE':'POST'});
     socialData=null;
+    leaderboardData=null;
     friendResults=friendResults.map(u=>u.username===username?{...u,isFollowing:res.following,followersCount:res.followersCount}:u);
     if(viewedProfile&&viewedProfile.user.username===username){
       viewedProfile.user.isFollowing=res.following;
@@ -1010,6 +1095,7 @@ function profilePage(){
   const following=socialData.following||[];
   const history=socialData.history||[];
   const heatmap=socialData.heatmap||{};
+  const streak=socialData.streak||computeStreakFromHeatmap(heatmap);
 
   const tabBody=(()=>{
     if(profileTab==='history'){
@@ -1076,7 +1162,9 @@ function profilePage(){
         </section>
       </div>
 
-      ${heatmapHtml(heatmap)}
+      ${streakSectionHtml(heatmap,streak,true)}
+
+      ${heatmapHtml(heatmap,streak)}
 
       <section class="dash-card">
         <div class="dash-card-head">
@@ -1179,7 +1267,8 @@ function userProfilePage(){
   topActions();
   const data=viewedProfile;
   if(!data){navigate('profile',false);return}
-  const {user:u,stats:st,heatmap={},history=[],followers=[],following=[]}=data;
+  const {user:u,stats:st,heatmap={},streak=null,history=[],followers=[],following=[]}=data;
+  const resolvedStreak=streak||computeStreakFromHeatmap(heatmap);
   const dsaPct=st.dsa.total?Math.round(100*st.dsa.solved/st.dsa.total):0;
   const combinedPct=st.combinedTotal?Math.round(100*st.combinedSolved/st.combinedTotal):0;
   const ringR=44,ringC=2*Math.PI*ringR,ringOffset=ringC*(1-(st.dsa.total?st.dsa.solved/st.dsa.total:0));
@@ -1241,7 +1330,9 @@ function userProfilePage(){
         </section>
       </div>
 
-      ${heatmapHtml(heatmap)}
+      ${streakSectionHtml(heatmap,resolvedStreak,false,u.username)}
+
+      ${heatmapHtml(heatmap,resolvedStreak)}
 
       <section class="dash-card">
         <div class="dash-card-head">
@@ -1296,6 +1387,180 @@ function userProfilePage(){
   if($('uprof-all-history'))$('uprof-all-history').onclick=()=>{viewedTab='history';userProfilePage()};
   if($('uprof-follow'))$('uprof-follow').onclick=()=>toggleFollowUser(u.username,u.isFollowing);
   bindUserCards();
+}
+
+async function ensureLeaderboardLoaded(force=false){
+  if(leaderboardData&&!force&&leaderboardData.sort===leaderboardSort)return leaderboardData;
+  const d=await api(`leaderboard?sort=${encodeURIComponent(leaderboardSort)}`);
+  leaderboardData=d;
+  return d;
+}
+
+function leaderboardPage(){
+  topActions();
+  if(!leaderboardData||leaderboardData.sort!==leaderboardSort){
+    $('content').innerHTML='<div class="empty">Loading leaderboard rankings…</div>';
+    ensureLeaderboardLoaded().then(()=>{if(page==='leaderboard')leaderboardPage()}).catch(e=>{
+      if(page==='leaderboard')$('content').innerHTML=`<div class="empty">${esc(e.message)}</div>`;
+    });
+    return;
+  }
+  const allUsers=leaderboardData.users||[];
+  const summary=leaderboardData.summary||{totalUsers:allUsers.length,activeStreaks:0,solvedTodayUsers:0};
+  const myEntry=leaderboardData.myEntry||null;
+  const q=leaderboardQuery.trim().toLowerCase();
+  const visible=q
+    ?allUsers.filter(u=>(u.username||u.displayName||'').toLowerCase().includes(q))
+    :allUsers;
+  const top3=!q?allUsers.slice(0,3):[];
+
+  const medalCls=r=>r===1?'gold':r===2?'silver':r===3?'bronze':'';
+  const streakLabel=u=>{
+    if(u.currentStreak>0)return `<span class="lb-streak-pill active" title="${u.solvedToday>0?'Solved today':'Solve 1 today to keep streak'}">${FLAME_SVG} ${u.currentStreak}d</span>`;
+    return `<span class="lb-streak-pill">0d</span>`;
+  };
+  const userCellHtml=u=>{
+    const initial=(u.displayName||u.username||'U')[0].toUpperCase();
+    const handle=u.username?`@${u.username}`:u.displayName;
+    const clickable=Boolean(u.username);
+    return `
+      <div class="lb-user-cell">
+        ${clickable
+          ?`<button type="button" class="lb-user-btn" data-lb-user="${esc(u.username)}"><span class="lc-friend-av">${esc(initial)}</span><span class="lb-user-meta"><strong>${esc(handle)}${u.isSelf?' <em class="lb-you-badge">You</em>':''}</strong><small>${u.activeDays} active day${u.activeDays===1?'':'s'}</small></span></button>`
+          :`<div class="lb-user-static"><span class="lc-friend-av">${esc(initial)}</span><span class="lb-user-meta"><strong>${esc(handle)}${u.isSelf?' <em class="lb-you-badge">You</em>':''}</strong><small>${u.activeDays} active day${u.activeDays===1?'':'s'}</small></span></div>`}
+      </div>
+    `;
+  };
+
+  $('content').innerHTML=`
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">COMMUNITY RANKINGS</div>
+        <h1>Leaderboard</h1>
+        <p>All DevBytix learners ranked by total problems solved and current solving streak across DSA, Company OA, and Codeforces.</p>
+      </div>
+      <div class="lb-head-stats">
+        <div class="lb-mini-stat"><small>Learners</small><strong>${summary.totalUsers}</strong></div>
+        <div class="lb-mini-stat"><small>Active Streaks</small><strong>${summary.activeStreaks}</strong></div>
+        <div class="lb-mini-stat"><small>Active Today</small><strong>${summary.solvedTodayUsers}</strong></div>
+      </div>
+    </div>
+
+    ${myEntry?`
+      <section class="lb-my-banner">
+        <div class="lb-my-left">
+          <span class="lb-rank-badge ${medalCls(myEntry.rank)}">#${myEntry.rank}</span>
+          <div>
+            <strong>Your Standing (@${esc(myEntry.username||myEntry.displayName)})</strong>
+            <small>Ranked #${myEntry.rank} of ${summary.totalUsers} users by ${leaderboardSort==='streak'?'current streak':leaderboardSort==='max_streak'?'longest streak':'questions solved & current streak'}</small>
+          </div>
+        </div>
+        <div class="lb-my-metrics">
+          <div><small>Solved</small><strong>${myEntry.solvedCount}</strong></div>
+          <div><small>Current Streak</small><strong>${myEntry.currentStreak}d</strong></div>
+          <div><small>Max Streak</small><strong>${myEntry.maxStreak}d</strong></div>
+          <button type="button" class="btn-secondary" id="lb-open-profile">View Profile →</button>
+        </div>
+      </section>`:''}
+
+    ${top3.length?`
+      <div class="lb-podium">
+        ${top3.map(u=>`
+          <article class="lb-podium-card ${medalCls(u.rank)} ${u.isSelf?'is-self':''}">
+            <div class="lb-podium-top">
+              <span class="lb-rank-badge ${medalCls(u.rank)}">#${u.rank}</span>
+              ${streakLabel(u)}
+            </div>
+            <div class="lb-podium-user">
+              <div class="lc-friend-av">${esc((u.displayName||u.username||'U')[0].toUpperCase())}</div>
+              <div style="min-width:0">
+                ${u.username
+                  ?`<button type="button" class="lb-podium-name" data-lb-user="${esc(u.username)}">@${esc(u.username)}${u.isSelf?' (You)':''}</button>`
+                  :`<div class="lb-podium-name">${esc(u.displayName)}${u.isSelf?' (You)':''}</div>`}
+                <small>${u.activeDays} active day${u.activeDays===1?'':'s'} · Max streak ${u.maxStreak}d</small>
+              </div>
+            </div>
+            <div class="lb-podium-score">
+              <strong>${u.solvedCount}</strong>
+              <span>questions solved</span>
+            </div>
+            <div class="lb-track-pills">
+              <span>DSA ${u.dsaSolved}</span>
+              <span>OA ${u.companySolved}</span>
+              <span>CF ${u.cpSolved}</span>
+            </div>
+          </article>
+        `).join('')}
+      </div>`:''}
+
+    <section class="dash-card" style="padding:0;overflow:hidden">
+      <div class="lb-toolbar">
+        <div class="lb-sort-tabs" role="tablist" aria-label="Leaderboard ranking mode">
+          <button type="button" class="lb-sort-tab ${leaderboardSort==='solved'?'active':''}" data-lb-sort="solved">Solved &amp; Streak</button>
+          <button type="button" class="lb-sort-tab ${leaderboardSort==='streak'?'active':''}" data-lb-sort="streak">Current Streak</button>
+          <button type="button" class="lb-sort-tab ${leaderboardSort==='max_streak'?'active':''}" data-lb-sort="max_streak">Max Streak</button>
+        </div>
+        <div class="lc-friend-search-box lb-search">
+          ${SEARCH_SVG}
+          <input id="lb-search" type="search" placeholder="Filter by username…" value="${esc(leaderboardQuery)}" aria-label="Filter leaderboard by username">
+        </div>
+      </div>
+
+      ${visible.length?`
+        <div class="lb-table-wrap">
+          <table class="lb-table">
+            <thead>
+              <tr>
+                <th class="col-rank">Rank</th>
+                <th>User</th>
+                <th class="col-num">Solved</th>
+                <th class="col-num">Current Streak</th>
+                <th class="col-num">Max Streak</th>
+                <th class="col-tracks">Tracks (DSA · OA · CF)</th>
+                ${isSignedIn()?'<th class="col-act"></th>':''}
+              </tr>
+            </thead>
+            <tbody>
+              ${visible.map(u=>`
+                <tr class="${u.isSelf?'is-self':''}">
+                  <td class="col-rank"><span class="lb-rank-badge ${medalCls(u.rank)}">#${u.rank}</span></td>
+                  <td>${userCellHtml(u)}</td>
+                  <td class="col-num"><strong>${u.solvedCount}</strong></td>
+                  <td class="col-num">${streakLabel(u)}</td>
+                  <td class="col-num"><span class="lb-max-streak">${u.maxStreak}d</span></td>
+                  <td class="col-tracks"><span class="lb-tracks-text">${u.dsaSolved} · ${u.companySolved} · ${u.cpSolved}</span></td>
+                  ${isSignedIn()?`<td class="col-act">${u.username&&!u.isSelf?`<button type="button" class="lc-follow-btn ${u.isFollowing?'is-following':''}" data-lb-follow="${esc(u.username)}" data-following="${u.isFollowing?'1':'0'}">${u.isFollowing?'Following':'+ Follow'}</button>`:''}</td>`:''}
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>`:`<div class="empty" style="margin:14px">No users match "${esc(leaderboardQuery)}".</div>`}
+    </section>
+  `;
+
+  if($('lb-open-profile'))$('lb-open-profile').onclick=()=>navigate('profile');
+  document.querySelectorAll('[data-lb-sort]').forEach(b=>b.onclick=()=>{
+    const next=b.dataset.lbSort;
+    if(next===leaderboardSort)return;
+    leaderboardSort=next;
+    leaderboardData=null;
+    leaderboardPage();
+  });
+  const lbSearch=$('lb-search');
+  if(lbSearch){
+    lbSearch.oninput=()=>{
+      leaderboardQuery=lbSearch.value;
+      const pos=lbSearch.selectionStart;
+      leaderboardPage();
+      const el=$('lb-search');
+      if(el){el.focus();if(pos!==null)el.setSelectionRange(pos,pos)}
+    };
+  }
+  document.querySelectorAll('[data-lb-user]').forEach(b=>b.onclick=()=>openUserProfile(b.dataset.lbUser));
+  document.querySelectorAll('[data-lb-follow]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    await toggleFollowUser(b.dataset.lbFollow,b.dataset.following==='1');
+  });
 }
 
 function companiesPage(){
@@ -1527,7 +1792,7 @@ async function save(id,patch){
   if(page==='sheet'||page==='master-sheet')drawTopics();
   try{
     const p=await api('progress/'+id,{method:'PUT',body:JSON.stringify(next)});
-    if(loadedUser===user){progress.set(id,p);socialData=null;toast('Progress saved.')}
+    if(loadedUser===user){progress.set(id,p);socialData=null;leaderboardData=null;toast('Progress saved.')}
   }catch(e){if(loadedUser===user)toast(e.message)}
   finally{
     if(loadedUser===user){
@@ -1718,6 +1983,7 @@ async function saveCompanyProgress(slug,id,patch){
         }
       }
       socialData=null;
+      leaderboardData=null;
       toast('Progress saved.');
     }
   }catch(e){if(loadedUser===user)toast(e.message)}
@@ -1989,6 +2255,7 @@ async function saveCpProgress(key,id,patch){
         }
       }
       socialData=null;
+      leaderboardData=null;
       toast('Progress saved.');
     }
   }catch(e){if(loadedUser===user)toast(e.message)}
@@ -2103,6 +2370,7 @@ function render(){
   else if(page==='cp')cpPage();
   else if(page==='cp-platform')cpPlatformPage();
   else if(page==='cp-sheet')cpSheetPage();
+  else if(page==='leaderboard')leaderboardPage();
   else if(page==='saved')savedPage();
   else sheet();
 }

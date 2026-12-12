@@ -496,3 +496,79 @@ test('Social following/followers, username search, public user profile, history 
   assert.equal(unfollowRes.status, 200);
   assert.deepEqual(await unfollowRes.json(), { username: 'alice_cp', following: false, followersCount: 0 });
 });
+
+test('Leaderboard ranks users by solved count & current streak and profile endpoints expose streak stats', async () => {
+  const env = { DB: createD1Adapter() };
+
+  const uAlice = await worker.fetch(req('auth/signup', 'POST', { username: 'alice_rank', email: 'alice_r@example.com', password: 'password123' }), env);
+  const cAlice = cookieFrom(uAlice);
+  const uBob = await worker.fetch(req('auth/signup', 'POST', { username: 'bob_rank', email: 'bob_r@example.com', password: 'password123' }), env);
+  const cBob = cookieFrom(uBob);
+  const uCara = await worker.fetch(req('auth/signup', 'POST', { username: 'cara_rank', email: 'cara_r@example.com', password: 'password123' }), env);
+
+  const dayOffsetIso = deltaDays => {
+    const d = new Date(Date.now() + deltaDays * 86400000);
+    return d.toISOString();
+  };
+
+  // Alice solves 2 problems today (DSA-0001, DSA-0002) -> solvedCount=2, currentStreak=1
+  await worker.fetch(req('progress/DSA-0001', 'PUT', { status: 'Solved', bookmarked: false }, cAlice), env);
+  await worker.fetch(req('progress/DSA-0002', 'PUT', { status: 'Solved', bookmarked: false }, cAlice), env);
+
+  // Bob solves 2 primary problems (DSA-0001 yesterday, INFOSYS-0001 2 days ago) + 1 CP reserve problem 3 days ago -> solvedCount=2, currentStreak=3
+  const bobRow = env.DB.sqlite.prepare('SELECT id FROM dsa_users WHERE username = ?').get('bob_rank');
+  const resProb = env.DB.sqlite.prepare('SELECT id FROM dsa_cp_problems WHERE is_reserve = 1 LIMIT 1').get();
+  assert.ok(resProb?.id);
+  env.DB.sqlite.prepare('INSERT INTO dsa_progress (user_id, problem_id, status, bookmarked, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(bobRow.id, 'DSA-0001', 'Solved', 0, dayOffsetIso(-1));
+  env.DB.sqlite.prepare('INSERT INTO dsa_company_progress (user_id, problem_id, status, bookmarked, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(bobRow.id, 'INFOSYS-0001', 'Solved', 0, 0, dayOffsetIso(-2));
+  env.DB.sqlite.prepare('INSERT INTO dsa_cp_progress (user_id, problem_id, status, bookmarked, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(bobRow.id, resProb.id, 'Solved', 0, 0, dayOffsetIso(-3));
+
+  // Cara has 0 solved, old broken streak not present -> 0 solved, 0 streak
+  assert.equal(uCara.status, 201);
+
+  // Check Alice /api/social exposes streak
+  const aliceSocial = await (await worker.fetch(req('social', 'GET', undefined, cAlice), env)).json();
+  assert.equal(aliceSocial.streak.currentStreak, 1);
+  assert.equal(aliceSocial.streak.maxStreak, 1);
+  assert.equal(aliceSocial.streak.activeDays, 1);
+  assert.equal(aliceSocial.streak.solvedToday, 2);
+  assert.equal(aliceSocial.streak.streakStatus, 'active_today');
+
+  // Check Bob /api/users/bob_rank exposes streak
+  const bobProf = await (await worker.fetch(req('users/bob_rank', 'GET', undefined, cAlice), env)).json();
+  assert.equal(bobProf.streak.currentStreak, 3);
+  assert.equal(bobProf.streak.maxStreak, 3);
+  assert.equal(bobProf.streak.activeDays, 3);
+  assert.equal(bobProf.streak.solvedToday, 0);
+  assert.equal(bobProf.streak.streakStatus, 'at_risk');
+
+  // Guest leaderboard check: default sort (solvedCount DESC, currentStreak DESC) -> Bob (#1: 2 solved, 3d streak) before Alice (#2: 2 solved, 1d streak) before Cara (#3: 0 solved, 0d)
+  const guestLbRes = await worker.fetch(req('leaderboard'), env);
+  assert.equal(guestLbRes.status, 200);
+  const guestLb = await guestLbRes.json();
+  assert.equal(guestLb.summary.totalUsers, 3);
+  assert.equal(guestLb.summary.activeStreaks, 2);
+  assert.equal(guestLb.summary.solvedTodayUsers, 1);
+  assert.equal(guestLb.myEntry, null);
+  assert.deepEqual(guestLb.users.map(u => u.username), ['bob_rank', 'alice_rank', 'cara_rank']);
+  assert.equal(guestLb.users[0].rank, 1);
+  assert.equal(guestLb.users[0].solvedCount, 2);
+  assert.equal(guestLb.users[0].currentStreak, 3);
+  assert.equal(guestLb.users[0].email, undefined);
+
+  // Alice solves 1 more problem (total 3) and views signed-in leaderboard sorted by currentStreak -> Bob (#1 with 3d) before Alice (#2 with 1d)
+  await worker.fetch(req('progress/DSA-0003', 'PUT', { status: 'Solved', bookmarked: false }, cAlice), env);
+  const signedSolvedLb = await (await worker.fetch(req('leaderboard?sort=solved', 'GET', undefined, cAlice), env)).json();
+  assert.deepEqual(signedSolvedLb.users.map(u => u.username), ['alice_rank', 'bob_rank', 'cara_rank']);
+  assert.equal(signedSolvedLb.myEntry.username, 'alice_rank');
+  assert.equal(signedSolvedLb.myEntry.rank, 1);
+  assert.equal(signedSolvedLb.myEntry.isSelf, true);
+
+  const signedStreakLb = await (await worker.fetch(req('leaderboard?sort=streak', 'GET', undefined, cBob), env)).json();
+  assert.deepEqual(signedStreakLb.users.map(u => u.username), ['bob_rank', 'alice_rank', 'cara_rank']);
+  assert.equal(signedStreakLb.myEntry.username, 'bob_rank');
+  assert.equal(signedStreakLb.myEntry.rank, 1);
+});
