@@ -2,6 +2,21 @@
 # GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
 # GOOGLE_CLIENT_SECRET=your-google-client-secret
 
-# Optional: enable "Forgot password" email reset via Resend
+# Forgot Password Gmail OTP delivery (configure ONE of the options below)
+# Option 1: Brevo HTTP API (free tier works with a verified @gmail.com sender)
+# BREVO_API_KEY=xkeysib-xxxxxxxxx
+# RESET_FROM_EMAIL=DevBytix <yourname@gmail.com>
+
+# Option 2: Resend HTTP API
 # RESEND_API_KEY=re_xxxxxxxxx
-# RESET_FROM_EMAIL=DSA Compass <no-reply@yourdomain.com>
+# RESET_FROM_EMAIL=DevBytix <no-reply@yourdomain.com>
+
+# Option 3: Gmail REST API (OAuth refresh token)
+# GMAIL_CLIENT_ID=your-client-id
+# GMAIL_CLIENT_SECRET=your-client-secret
+# GMAIL_REFRESH_TOKEN=your-refresh-token
+# GMAIL_SENDER_EMAIL=yourname@gmail.com
+
+# Option 4: Webhook (e.g. Google Apps Script Web App calling MailApp.sendEmail)
+# OTP_EMAIL_WEBHOOK_URL=https://script.google.com/macros/s/xxxxx/exec
+# OTP_EMAIL_WEBHOOK_SECRET=your-shared-secret

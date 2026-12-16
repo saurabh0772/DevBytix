@@ -117,6 +117,19 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 }
 .pass-toggle:hover { color: var(--text); background: var(--panel-2); }
 .pass-toggle svg { width: 15px; height: 15px; }
+.otp-row { display: flex; align-items: center; gap: 10px; }
+#otp-code { flex: 1; letter-spacing: 0.28em; font-weight: 700; text-align: center; font-size: 15px; }
+.otp-resend { font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+.lc-sec-sub { font-size: 13px; color: var(--muted); margin: 0 0 16px; line-height: 1.5; }
+.lc-sec-form { max-width: 420px; }
+.lc-sec-msg {
+  font-size: 12.5px; margin: 0 0 14px; color: var(--accent); background: var(--accent-soft);
+  border: 1px solid rgba(255, 161, 22, 0.3); border-radius: 8px; padding: 9px 12px; line-height: 1.45;
+}
+.lc-sec-msg:empty { display: none; }
+.lc-sec-msg.ok { color: var(--lc-solved); background: rgba(44, 187, 93, 0.12); border-color: rgba(44, 187, 93, 0.35); }
+.lc-sec-actions { display: flex; justify-content: flex-start; }
+.lc-sec-actions .primary { width: auto; min-width: 164px; }
 .text-button { border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0; }
 .text-button:hover { color: var(--accent-hover); }
 .auth-card #forgot { display: block; margin: -4px 0 14px auto; font-size: 12px; }

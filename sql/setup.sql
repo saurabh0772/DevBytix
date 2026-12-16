@@ -20,6 +20,18 @@ create table if not exists dsa_password_resets (
   expires_at text not null,
   created_at text not null default (datetime('now'))
 );
+create table if not exists dsa_password_otps (
+  id text primary key,
+  user_id text not null references dsa_users(id) on delete cascade,
+  email text not null,
+  otp_hash text not null,
+  attempts integer not null default 0,
+  verified integer not null default 0,
+  reset_token_hash text,
+  expires_at text not null,
+  created_at text not null default (datetime('now'))
+);
+create index if not exists idx_dsa_password_otps_user on dsa_password_otps(user_id);
 create table if not exists dsa_follows (
   follower_id text not null references dsa_users(id) on delete cascade,
   following_id text not null references dsa_users(id) on delete cascade,

@@ -3,6 +3,8 @@ const SESSION_COOKIE = 'dsa_session';
 const OAUTH_COOKIE = 'dsa_oauth_state';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
 const RESET_TTL_MS = 1000 * 60 * 60;
+const OTP_TTL_MS = 1000 * 60 * 10;
+const OTP_MAX_ATTEMPTS = 5;
 const PBKDF2_ITERATIONS = 100000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -39,6 +41,121 @@ function randomToken(bytes = 32) {
 async function sha256Hex(value) {
   const digest = await crypto.subtle.digest('SHA-256', textEnc.encode(value));
   return toHex(new Uint8Array(digest));
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function generateSixDigitOtp() {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(arr[0] % 1000000).padStart(6, '0');
+}
+
+function isOtpEmailConfigured(env) {
+  const fromEmail = env.RESET_FROM_EMAIL || env.MAIL_FROM_EMAIL;
+  const hasResend = Boolean(env.RESEND_API_KEY && fromEmail);
+  const hasBrevo = Boolean(env.BREVO_API_KEY && fromEmail);
+  const hasGmailApi = Boolean(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN && env.GMAIL_SENDER_EMAIL);
+  const hasWebhook = Boolean(env.OTP_EMAIL_WEBHOOK_URL);
+  return hasResend || hasBrevo || hasGmailApi || hasWebhook;
+}
+
+function parseSender(rawFrom) {
+  const m = String(rawFrom || '').match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (m) return { name: m[1].trim() || 'DevBytix', email: m[2].trim() };
+  return { name: 'DevBytix', email: String(rawFrom || '').trim() };
+}
+
+function toBase64UrlUtf8(str) {
+  const bytes = textEnc.encode(str);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sendOtpEmail(env, toEmail, otp) {
+  const subject = 'DevBytix Password Reset OTP';
+  const text = `Your DevBytix password reset OTP is: ${otp}\n\nThis code expires in 10 minutes. Do not share this code with anyone.\nIf you did not request a password reset, you can ignore this email.\n`;
+  const html = `<div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#1a1a1a;color:#eff1f6;border-radius:10px"><h2 style="margin:0 0 8px;color:#ffa116">DevBytix</h2><p style="margin:0 0 16px;color:#9ea3b0">Use the verification code below to reset your password:</p><div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:14px 18px;background:#282828;border:1px solid #3a3a3c;border-radius:8px;text-align:center;color:#ffffff">${otp}</div><p style="margin:16px 0 0;font-size:13px;color:#9ea3b0">This code expires in 10 minutes. If you did not request this, ignore this email.</p></div>`;
+  const fromRaw = env.RESET_FROM_EMAIL || env.MAIL_FROM_EMAIL;
+
+  if (env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN && env.GMAIL_SENDER_EMAIL) {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: env.GMAIL_CLIENT_ID,
+        client_secret: env.GMAIL_CLIENT_SECRET,
+        refresh_token: env.GMAIL_REFRESH_TOKEN,
+        grant_type: 'refresh_token'
+      })
+    });
+    const tokenData = await tokenRes.json().catch(() => null);
+    if (!tokenRes.ok || !tokenData?.access_token) return false;
+    const rawMime = [
+      `From: DevBytix <${env.GMAIL_SENDER_EMAIL}>`,
+      `To: ${toEmail}`,
+      `Subject: ${subject}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      '',
+      text
+    ].join('\r\n');
+    const gmailRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenData.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raw: toBase64UrlUtf8(rawMime) })
+    });
+    return gmailRes.ok;
+  }
+
+  if (env.BREVO_API_KEY && fromRaw) {
+    const sender = parseSender(fromRaw);
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': env.BREVO_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender,
+        to: [{ email: toEmail }],
+        subject,
+        textContent: text,
+        htmlContent: html
+      })
+    });
+    return res.ok;
+  }
+
+  if (env.RESEND_API_KEY && fromRaw) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: fromRaw, to: [toEmail], subject, text, html })
+    });
+    return res.ok;
+  }
+
+  if (env.OTP_EMAIL_WEBHOOK_URL) {
+    const res = await fetch(env.OTP_EMAIL_WEBHOOK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: toEmail,
+        otp,
+        subject,
+        text,
+        html,
+        ...(env.OTP_EMAIL_WEBHOOK_SECRET ? { secret: env.OTP_EMAIL_WEBHOOK_SECRET } : {})
+      })
+    });
+    return res.ok;
+  }
+
+  return false;
 }
 
 async function derivePbkdf2(password, salt, iterations) {
@@ -110,6 +227,20 @@ async function ensureUserSchema(db) {
      )`
   ).run();
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_dsa_follows_following ON dsa_follows(following_id)').run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS dsa_password_otps (
+       id text primary key,
+       user_id text not null references dsa_users(id) on delete cascade,
+       email text not null,
+       otp_hash text not null,
+       attempts integer not null default 0,
+       verified integer not null default 0,
+       reset_token_hash text,
+       expires_at text not null,
+       created_at text not null default (datetime('now'))
+     )`
+  ).run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_dsa_password_otps_user ON dsa_password_otps(user_id)').run();
   checkedUserSchemas.add(db);
 }
 
@@ -331,6 +462,19 @@ function validPassword(raw) {
   return typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
 }
 
+async function findUserByIdentifier(db, rawIdentifier) {
+  const identifier = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
+  if (!identifier) return null;
+  const isEmail = identifier.includes('@');
+  const normalized = isEmail ? normalizeEmail(identifier) : normalizeUsername(identifier);
+  if (!normalized) return null;
+  return db.prepare(
+    isEmail
+      ? 'SELECT id, email, username, password_hash FROM dsa_users WHERE email = ? LIMIT 1'
+      : 'SELECT id, email, username, password_hash FROM dsa_users WHERE username = ? LIMIT 1'
+  ).bind(normalized).first();
+}
+
 const safeJson = (raw, fallback) => {
   try { return JSON.parse(raw); } catch { return fallback; }
 };
@@ -494,7 +638,8 @@ export default {
       if (path === '/api/config' && request.method === 'GET') {
         return json({
           googleEnabled: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
-          resetEnabled: Boolean(env.RESEND_API_KEY && env.RESET_FROM_EMAIL)
+          resetEnabled: isOtpEmailConfigured(env),
+          otpEmailConfigured: isOtpEmailConfigured(env)
         });
       }
 
@@ -761,6 +906,139 @@ export default {
         return json({ ok: true });
       }
 
+      if (path === '/api/auth/forgot/send-otp' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
+        if (!isOtpEmailConfigured(env)) {
+          return error('Email OTP delivery is not configured on the server yet. Set Brevo, Resend, Gmail API, or OTP webhook secrets in Cloudflare Pages.', 503);
+        }
+        const b = await readJson(request);
+        const rawIdentifier = typeof b?.identifier === 'string' ? b.identifier : b?.email;
+        const trimmed = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
+        if (!trimmed) return error('Enter your Gmail / email address or username.', 400);
+        const isEmail = trimmed.includes('@');
+        if (isEmail && !normalizeEmail(trimmed)) return error('Enter a valid email address.', 400);
+        if (!isEmail && !normalizeUsername(trimmed)) return error('Enter a valid username or email address.', 400);
+
+        const user = await findUserByIdentifier(env.DB, trimmed);
+        if (user) {
+          const now = new Date().toISOString();
+          await env.DB.prepare('DELETE FROM dsa_password_otps WHERE user_id = ? OR expires_at <= ?').bind(user.id, now).run();
+          const otp = generateSixDigitOtp();
+          const otpId = crypto.randomUUID();
+          const otpHash = await sha256Hex(`${user.id}:${otp}:${user.email}`);
+          const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+          await env.DB.prepare(
+            'INSERT INTO dsa_password_otps (id, user_id, email, otp_hash, attempts, verified, expires_at) VALUES (?, ?, ?, ?, 0, 0, ?)'
+          ).bind(otpId, user.id, user.email, otpHash, expiresAt).run();
+          const sent = await sendOtpEmail(env, user.email, otp).catch(() => false);
+          if (!sent) {
+            await env.DB.prepare('DELETE FROM dsa_password_otps WHERE id = ?').bind(otpId).run();
+            return error('Could not send OTP email. Please check email sender configuration and try again.', 502);
+          }
+        }
+        return json({ ok: true, message: 'If an account matches, a 6-digit OTP has been sent to the registered email.' });
+      }
+
+      if (path === '/api/auth/forgot/verify-otp' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
+        const b = await readJson(request);
+        const rawIdentifier = typeof b?.identifier === 'string' ? b.identifier : b?.email;
+        const otp = String(b?.otp || '').trim();
+        if (!/^\d{6}$/.test(otp)) return error('Enter the 6-digit OTP sent to your email.', 400);
+        const user = await findUserByIdentifier(env.DB, rawIdentifier);
+        if (!user) return error('Invalid or expired OTP.', 400);
+
+        const now = new Date().toISOString();
+        const row = await env.DB.prepare(
+          `SELECT id, email, otp_hash, attempts FROM dsa_password_otps
+           WHERE user_id = ? AND verified = 0 AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 1`
+        ).bind(user.id, now).first();
+        if (!row) return error('Invalid or expired OTP. Please request a new one.', 400);
+        if (Number(row.attempts) >= OTP_MAX_ATTEMPTS) {
+          return error('Too many incorrect OTP attempts. Please request a new OTP.', 429);
+        }
+
+        const candidateHash = await sha256Hex(`${user.id}:${otp}:${row.email}`);
+        if (!timingSafeEqualStr(candidateHash, row.otp_hash)) {
+          await env.DB.prepare('UPDATE dsa_password_otps SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run();
+          const remaining = OTP_MAX_ATTEMPTS - (Number(row.attempts) + 1);
+          return error(remaining > 0 ? `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} left.` : 'Too many incorrect OTP attempts. Please request a new OTP.', 400);
+        }
+
+        const resetToken = randomToken(32);
+        const resetTokenHash = await sha256Hex(resetToken);
+        const resetExpiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+        await env.DB.prepare(
+          'UPDATE dsa_password_otps SET verified = 1, reset_token_hash = ?, expires_at = ? WHERE id = ?'
+        ).bind(resetTokenHash, resetExpiresAt, row.id).run();
+        return json({ ok: true, resetToken });
+      }
+
+      if (path === '/api/auth/forgot/reset-password' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
+        const b = await readJson(request);
+        if (typeof b?.resetToken !== 'string' || b.resetToken.length < 16) {
+          return error('OTP verification token is missing or invalid.', 401);
+        }
+        if (!validPassword(b?.password)) return error('Password must be 8 to 128 characters.', 400);
+
+        const resetTokenHash = await sha256Hex(b.resetToken);
+        const now = new Date().toISOString();
+        const row = await env.DB.prepare(
+          `SELECT o.id AS otp_id, u.id, u.email, u.username
+           FROM dsa_password_otps o
+           JOIN dsa_users u ON u.id = o.user_id
+           WHERE o.reset_token_hash = ? AND o.verified = 1 AND o.expires_at > ?
+           LIMIT 1`
+        ).bind(resetTokenHash, now).first();
+        if (!row) return error('OTP session expired. Please verify a new OTP.', 401);
+
+        const passwordHash = await hashPassword(b.password);
+        await env.DB.prepare('DELETE FROM dsa_password_otps WHERE user_id = ?').bind(row.id).run();
+        await env.DB.prepare('UPDATE dsa_users SET password_hash = ? WHERE id = ?').bind(passwordHash, row.id).run();
+        await env.DB.prepare('DELETE FROM dsa_sessions WHERE user_id = ?').bind(row.id).run();
+        const sessionToken = await createSession(env.DB, row.id);
+        return json({ user: { id: row.id, email: row.email, username: row.username || null } }, 200, {
+          'Set-Cookie': makeCookie(SESSION_COOKIE, sessionToken, url, SESSION_TTL_MS / 1000)
+        });
+      }
+
+      if (path === '/api/auth/change-password' && request.method === 'POST') {
+        await ensureUserSchema(env.DB);
+        const auth = await authenticate(request, env.DB);
+        if (!auth.user) return error('Sign in required.', 401);
+        const b = await readJson(request);
+        if (typeof b?.currentPassword !== 'string' || !b.currentPassword) {
+          return error('Enter your current password.', 400);
+        }
+        if (!validPassword(b?.newPassword)) {
+          return error('New password must be 8 to 128 characters.', 400);
+        }
+        const userRow = await env.DB.prepare('SELECT id, email, username, password_hash FROM dsa_users WHERE id = ? LIMIT 1')
+          .bind(auth.user.id).first();
+        if (!userRow?.password_hash) {
+          return error('This account does not have a password set yet. Use Forgot password on sign in.', 400);
+        }
+        if (!(await verifyPassword(b.currentPassword, userRow.password_hash))) {
+          return error('Current password is incorrect.', 401);
+        }
+        if (b.newPassword === b.currentPassword) {
+          return error('New password must be different from your current password.', 400);
+        }
+        const passwordHash = await hashPassword(b.newPassword);
+        await env.DB.prepare('UPDATE dsa_users SET password_hash = ? WHERE id = ?').bind(passwordHash, userRow.id).run();
+        await env.DB.prepare('DELETE FROM dsa_sessions WHERE user_id = ?').bind(userRow.id).run();
+        const sessionToken = await createSession(env.DB, userRow.id);
+        return json({
+          ok: true,
+          message: 'Password updated successfully.',
+          user: { id: userRow.id, email: userRow.email, username: userRow.username || null }
+        }, 200, {
+          'Set-Cookie': makeCookie(SESSION_COOKIE, sessionToken, url, SESSION_TTL_MS / 1000)
+        });
+      }
+
       if (path === '/api/auth/update-password' && request.method === 'POST') {
         const b = await readJson(request);
         if (!validPassword(b?.password)) return error('Password must be 8 to 128 characters.', 400);
@@ -777,7 +1055,15 @@ export default {
         } else {
           const auth = await authenticate(request, env.DB);
           if (!auth.user) return error('Sign in required.', 401);
-          user = auth.user;
+          if (typeof b?.currentPassword !== 'string' || !b.currentPassword) {
+            return error('Enter your current password.', 400);
+          }
+          const userRow = await env.DB.prepare('SELECT id, email, username, password_hash FROM dsa_users WHERE id = ? LIMIT 1')
+            .bind(auth.user.id).first();
+          if (!userRow?.password_hash || !(await verifyPassword(b.currentPassword, userRow.password_hash))) {
+            return error('Current password is incorrect.', 401);
+          }
+          user = userRow;
         }
         const passwordHash = await hashPassword(b.password);
         await env.DB.prepare('UPDATE dsa_users SET password_hash = ? WHERE id = ?').bind(passwordHash, user.id).run();

@@ -17,13 +17,22 @@
       <form id="auth-form">
         <label id="username-label" hidden>Username<input id="username" type="text" autocomplete="username" minlength="3" maxlength="30" placeholder="e.g. saurabh07"></label>
         <label id="email-label"><span id="email-label-text">Username or email</span><input id="email" type="text" autocomplete="username" required placeholder="username or you@example.com"></label>
-        <label id="password-label">Password
+        <label id="otp-label" hidden>6-digit OTP
+          <div class="otp-row">
+            <input id="otp-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="Enter 6-digit OTP">
+            <button type="button" id="resend-otp" class="text-button otp-resend">Resend OTP</button>
+          </div>
+        </label>
+        <label id="password-label"><span id="password-label-text">Password</span>
           <div class="pass-wrap">
             <input id="password" type="password" autocomplete="current-password" required minlength="8" placeholder="At least 8 characters">
             <button type="button" id="toggle-pass" class="pass-toggle" aria-label="Show password" title="Show password">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
+        </label>
+        <label id="confirm-password-label" hidden>Confirm new password
+          <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" placeholder="Re-enter new password">
         </label>
         <button type="button" id="forgot" class="text-button">Forgot password?</button>
         <button id="auth-submit" class="primary" type="submit">Sign in</button>

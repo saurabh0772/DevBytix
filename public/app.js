@@ -27,7 +27,7 @@ const EXPAND_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const SHUFFLE_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>';
 const FLAME_SVG='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.7 2.3c.2 2.4-.9 4.2-2.3 5.7-1.2 1.3-2.4 2.6-2.4 4.7a4 4 0 0 0 8 0c0-1.6-.8-2.9-1.6-4.1.9.4 2.1 1.4 2.9 2.7.5.9.8 2 .8 3.2A6.5 6.5 0 1 1 5.5 14c0-2.5 1.3-4.6 3.1-6.5 1.6-1.7 3.4-3.2 4.1-5.2Z"/></svg>';
 
-let cfg={googleEnabled:false,resetEnabled:false},cfgLoaded=false,currentUser=null,mode='signin',recovery=false,resetToken=null,loadedUser=null,loadingUser=null,loadGeneration=0,toastTimer;
+let cfg={googleEnabled:false,resetEnabled:false,otpEmailConfigured:false},cfgLoaded=false,currentUser=null,mode='signin',recovery=false,resetToken=null,forgotIdentifier='',forgotResetToken=null,loadedUser=null,loadingUser=null,loadGeneration=0,toastTimer;
 let guestTotalProblems=566,pendingRoute=null;
 const isSignedIn=()=>Boolean(loadedUser);
 let categories=[],problems=[],progress=new Map(),pending=new Set(),expanded=new Set(),expandedPatterns=new Set();
@@ -50,28 +50,60 @@ function toast(msg){$('toast').textContent=msg;clearTimeout(toastTimer);toastTim
 function show(which){for(const x of ['loading','auth','workspace'])$(x).hidden=x!==which}
 
 function authMode(m){
-  mode=m;const reset=m==='reset',update=m==='update',signup=m==='signup';
-  $('auth-tabs').hidden=reset||update;
+  mode=m;
+  const reset=m==='reset',resetVerify=m==='reset-verify',resetNew=m==='reset-new',update=m==='update',signup=m==='signup';
+  const isResetFlow=reset||resetVerify||resetNew||update;
+  if(m==='signin'||m==='signup'){forgotIdentifier='';forgotResetToken=null}
+  $('auth-tabs').hidden=isResetFlow;
   document.querySelectorAll('[data-auth-tab]').forEach(t=>{
     const active=t.dataset.authTab===(signup?'signup':'signin');
     t.classList.toggle('active',active);
     t.setAttribute('aria-selected',String(active));
   });
-  $('auth-title').textContent=reset?'Reset your password':update?'Choose a new password':signup?'Create your account':'Welcome back';
-  $('auth-subtitle').textContent=reset?'We will email you a password reset link.':update?'Choose a strong password for your DevBytix account.':signup?'Create an account with your username, email, and password.':'Sign in with your username or email to continue.';
-  $('auth-submit').textContent=reset?'Send reset link':update?'Update password':signup?'Create account':'Sign in';
+  $('auth-title').textContent=reset
+    ?'Reset your password'
+    :resetVerify
+      ?'Verify OTP'
+      :resetNew||update
+        ?'Create new password'
+        :signup
+          ?'Create your account'
+          :'Welcome back';
+  $('auth-subtitle').textContent=reset
+    ?'Enter your registered Gmail / email or username to receive a 6-digit OTP.'
+    :resetVerify
+      ?`Enter the 6-digit OTP sent to the Gmail linked to ${forgotIdentifier}.`
+      :resetNew||update
+        ?'OTP verified. Choose a strong new password (at least 8 characters).'
+        :signup
+          ?'Create an account with your username, email, and password.'
+          :'Sign in with your username or email to continue.';
+  $('auth-submit').textContent=reset
+    ?'Send OTP'
+    :resetVerify
+      ?'Verify OTP'
+      :resetNew||update
+        ?'Change password'
+        :signup
+          ?'Create account'
+          :'Sign in';
   $('username-label').hidden=!signup;$('username').required=signup;
-  $('email-label').hidden=update;$('email').required=!update;
-  $('email-label-text').textContent=signup||reset?'Email address':'Username or email';
-  $('email').type=signup||reset?'email':'text';
-  $('email').autocomplete=signup||reset?'email':'username';
-  $('email').placeholder=signup||reset?'you@example.com':'username or you@example.com';
-  $('password-label').hidden=reset;$('password').required=!reset;
-  $('password').autocomplete=signup||update?'new-password':'current-password';
-  $('forgot').hidden=!cfg.resetEnabled||m!=='signin';
-  $('auth-switch-row').hidden=!reset&&!update;
-  $('switch-copy').textContent=reset||update?'Remembered your password?':'New to DevBytix?';
-  $('switch').textContent=reset||update?'Back to sign in':'Create an account';
+  $('email-label').hidden=resetVerify||resetNew||update;$('email').required=!(resetVerify||resetNew||update);
+  $('email-label-text').textContent=signup?'Email address':reset?'Registered Gmail / email or username':'Username or email';
+  $('email').type=signup?'email':'text';
+  $('email').autocomplete=signup?'email':'username';
+  $('email').placeholder=signup?'you@example.com':reset?'you@gmail.com or username':'username or you@example.com';
+  if($('otp-label'))$('otp-label').hidden=!resetVerify;
+  if($('otp-code')){$('otp-code').required=resetVerify;if(resetVerify)$('otp-code').value=''}
+  $('password-label').hidden=reset||resetVerify;$('password').required=!(reset||resetVerify);
+  if($('password-label-text'))$('password-label-text').textContent=(resetNew||update)?'New password':'Password';
+  $('password').autocomplete=signup||resetNew||update?'new-password':'current-password';
+  if($('confirm-password-label'))$('confirm-password-label').hidden=!(resetNew||update);
+  if($('confirm-password')){$('confirm-password').required=resetNew||update;$('confirm-password').value=''}
+  $('forgot').hidden=m!=='signin';
+  $('auth-switch-row').hidden=!isResetFlow;
+  $('switch-copy').textContent=isResetFlow?'Remembered your password?':'New to DevBytix?';
+  $('switch').textContent=isResetFlow?'Back to sign in':'Create an account';
   $('auth-message').textContent='';
 }
 
@@ -215,7 +247,21 @@ async function init(){
 $('retry').onclick=()=>{if(cfgLoaded)load(currentUser);else init()};
 document.querySelectorAll('[data-auth-tab]').forEach(t=>t.onclick=()=>{if(recovery){recovery=false;resetToken=null}authMode(t.dataset.authTab)});
 $('switch').onclick=()=>{if(recovery){recovery=false;resetToken=null}authMode(mode==='signin'?'signup':'signin')};
-$('forgot').onclick=()=>authMode('reset');
+$('forgot').onclick=()=>{
+  const prefill=$('email').value.trim();
+  authMode('reset');
+  if(prefill)$('email').value=prefill;
+};
+if($('resend-otp'))$('resend-otp').onclick=async()=>{
+  if(!forgotIdentifier){authMode('reset');return}
+  const btn=$('resend-otp');
+  btn.disabled=true;$('auth-message').textContent='';
+  try{
+    await api('auth/forgot/send-otp',{method:'POST',body:JSON.stringify({identifier:forgotIdentifier})});
+    $('auth-message').textContent='A new 6-digit OTP has been sent to your registered Gmail.';
+    toast('OTP resent.');
+  }catch(e){$('auth-message').textContent=e.message}finally{btn.disabled=false}
+};
 $('toggle-pass').onclick=()=>{
   const inp=$('password');
   const showPass=inp.type==='password';
@@ -226,15 +272,31 @@ $('toggle-pass').onclick=()=>{
 $('auth-form').onsubmit=async e=>{
   e.preventDefault();
   const username=$('username').value.trim(),identifier=$('email').value.trim(),password=$('password').value,button=$('auth-submit');
+  const confirmPassword=$('confirm-password')?$('confirm-password').value:'';
+  const otpCode=$('otp-code')?$('otp-code').value.trim():'';
   button.disabled=true;$('auth-message').textContent='';
   try{
     if(mode==='signup'){
       const r=await api('auth/signup',{method:'POST',body:JSON.stringify({username,email:identifier,password})});
       await load(r.user);
     }else if(mode==='reset'){
-      await api('auth/reset',{method:'POST',body:JSON.stringify({email:identifier})});
-      $('auth-message').textContent='If the account exists, a reset link has been sent.';
+      await api('auth/forgot/send-otp',{method:'POST',body:JSON.stringify({identifier})});
+      forgotIdentifier=identifier;
+      authMode('reset-verify');
+      $('auth-message').textContent='OTP sent! Check your Gmail inbox (and spam folder) and enter the 6-digit code.';
+      if($('otp-code'))$('otp-code').focus();
+    }else if(mode==='reset-verify'){
+      const r=await api('auth/forgot/verify-otp',{method:'POST',body:JSON.stringify({identifier:forgotIdentifier,otp:otpCode})});
+      forgotResetToken=r.resetToken;
+      authMode('reset-new');
+      $('password').focus();
+    }else if(mode==='reset-new'){
+      if(password!==confirmPassword)throw Error('New passwords do not match.');
+      const r=await api('auth/forgot/reset-password',{method:'POST',body:JSON.stringify({resetToken:forgotResetToken,password})});
+      forgotIdentifier='';forgotResetToken=null;loadedUser=null;
+      await load(r.user);toast('Password changed successfully.');
     }else if(mode==='update'){
+      if(confirmPassword&&password!==confirmPassword)throw Error('New passwords do not match.');
       const r=await api('auth/update-password',{method:'POST',body:JSON.stringify({token:resetToken,password})});
       recovery=false;resetToken=null;loadedUser=null;
       await load(r.user);toast('Password updated.');
@@ -243,6 +305,7 @@ $('auth-form').onsubmit=async e=>{
       await load(r.user);
     }
     $('password').value='';
+    if($('confirm-password'))$('confirm-password').value='';
   }catch(e){$('auth-message').textContent=e.message}finally{button.disabled=false}
 };
 async function doSignout(){
@@ -1098,6 +1161,39 @@ function profilePage(){
   const streak=socialData.streak||computeStreakFromHeatmap(heatmap);
 
   const tabBody=(()=>{
+    if(profileTab==='security'){
+      return `<section class="dash-card lc-security-card">
+        <div class="dash-card-head">
+          <h2>Change Password</h2>
+          <span>Account Security</span>
+        </div>
+        <p class="lc-sec-sub">Enter your current password to verify your identity, then choose a new password (8–128 characters).</p>
+        <form id="change-password-form" class="lc-sec-form">
+          <label>Current password
+            <div class="pass-wrap">
+              <input id="cpw-current" type="password" autocomplete="current-password" required placeholder="Enter current password">
+              <button type="button" class="pass-toggle" data-toggle-input="cpw-current" aria-label="Show password" title="Show password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+          </label>
+          <label>New password
+            <div class="pass-wrap">
+              <input id="cpw-new" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="At least 8 characters">
+              <button type="button" class="pass-toggle" data-toggle-input="cpw-new" aria-label="Show password" title="Show password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+          </label>
+          <label>Confirm new password
+            <div class="pass-wrap">
+              <input id="cpw-confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="Re-enter new password">
+              <button type="button" class="pass-toggle" data-toggle-input="cpw-confirm" aria-label="Show password" title="Show password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+          </label>
+          <p id="cpw-message" class="lc-sec-msg" role="status"></p>
+          <div class="lc-sec-actions">
+            <button type="submit" id="cpw-submit" class="primary">Update Password</button>
+          </div>
+        </form>
+      </section>`;
+    }
     if(profileTab==='history'){
       return `<section class="dash-card"><div class="dash-card-head"><h2>Submitted Problems History</h2><span>${history.length} recent solved</span></div>${historyHtml(history)}</section>`;
     }
@@ -1201,6 +1297,7 @@ function profilePage(){
           </div>
           <div class="lc-prof-actions">
             <button type="button" class="btn-secondary" id="prof-saved" style="width:100%;justify-content:center">Saved &amp; Revision (${totalBookmarks+totalRevision})</button>
+            <button type="button" class="btn-secondary" id="prof-security" style="width:100%;justify-content:center">Change Password</button>
             <button type="button" class="btn-secondary" id="prof-signout" style="width:100%;justify-content:center">Sign out</button>
           </div>
         </section>
@@ -1224,6 +1321,7 @@ function profilePage(){
           <button type="button" class="lc-prof-tab ${profileTab==='history'?'active':''}" data-prof-tab="history">History <span class="cnt">${history.length}</span></button>
           <button type="button" class="lc-prof-tab ${profileTab==='following'?'active':''}" data-prof-tab="following">Following <span class="cnt">${following.length}</span></button>
           <button type="button" class="lc-prof-tab ${profileTab==='followers'?'active':''}" data-prof-tab="followers">Followers <span class="cnt">${followers.length}</span></button>
+          <button type="button" class="lc-prof-tab ${profileTab==='security'?'active':''}" data-prof-tab="security">Change Password</button>
         </div>
         ${tabBody}
       </div>
@@ -1237,7 +1335,35 @@ function profilePage(){
   };
   document.querySelectorAll('[data-prof-tab]').forEach(b=>b.onclick=()=>{profileTab=b.dataset.profTab;profilePage()});
   $('prof-saved').onclick=()=>navigate('saved');
+  if($('prof-security'))$('prof-security').onclick=()=>{profileTab='security';profilePage()};
   $('prof-signout').onclick=doSignout;
+  if($('change-password-form')){
+    document.querySelectorAll('[data-toggle-input]').forEach(b=>b.onclick=()=>{
+      const inp=$(b.dataset.toggleInput);
+      if(!inp)return;
+      const showPass=inp.type==='password';
+      inp.type=showPass?'text':'password';
+      b.setAttribute('aria-label',showPass?'Hide password':'Show password');
+      b.title=showPass?'Hide password':'Show password';
+    });
+    $('change-password-form').onsubmit=async e=>{
+      e.preventDefault();
+      const cur=$('cpw-current').value,nextPw=$('cpw-new').value,confirmPw=$('cpw-confirm').value;
+      const msg=$('cpw-message'),btn=$('cpw-submit');
+      msg.className='lc-sec-msg';msg.textContent='';
+      if(nextPw!==confirmPw){msg.textContent='New passwords do not match.';return}
+      btn.disabled=true;
+      try{
+        await api('auth/change-password',{method:'POST',body:JSON.stringify({currentPassword:cur,newPassword:nextPw})});
+        $('cpw-current').value='';$('cpw-new').value='';$('cpw-confirm').value='';
+        msg.className='lc-sec-msg ok';
+        msg.textContent='Password updated successfully.';
+        toast('Password updated successfully.');
+      }catch(err){
+        msg.textContent=err.message;
+      }finally{btn.disabled=false}
+    };
+  }
   if($('prof-all-history'))$('prof-all-history').onclick=()=>{profileTab='history';profilePage()};
   if($('prof-go-sheet'))$('prof-go-sheet').onclick=()=>resetAndGoSheet('all');
   document.querySelectorAll('[data-dash-level]').forEach(b=>b.onclick=()=>resetAndGoSheet(b.dataset.dashLevel));

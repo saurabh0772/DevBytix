@@ -70,7 +70,7 @@ test('config, D1 binding gate, and authentication gate', async () => {
   const env = { DB: createD1Adapter() };
   const cfgRes = await worker.fetch(req('config'), env);
   assert.equal(cfgRes.status, 200);
-  assert.deepEqual(await cfgRes.json(), { googleEnabled: false, resetEnabled: false });
+  assert.deepEqual(await cfgRes.json(), { googleEnabled: false, resetEnabled: false, otpEmailConfigured: false });
 
   assert.equal((await worker.fetch(req('catalog'), env)).status, 401);
   assert.equal((await worker.fetch(req('catalog', 'GET', undefined, 'dsa_session=bad-token'), env)).status, 401);
@@ -571,4 +571,78 @@ test('Leaderboard ranks users by solved count & current streak and profile endpo
   assert.deepEqual(signedStreakLb.users.map(u => u.username), ['bob_rank', 'alice_rank', 'cara_rank']);
   assert.equal(signedStreakLb.myEntry.username, 'bob_rank');
   assert.equal(signedStreakLb.myEntry.rank, 1);
+});
+
+test('Forgot password Gmail OTP flow and profile change-password flow', async t => {
+  const originalFetch = global.fetch;
+  t.after(() => { global.fetch = originalFetch; });
+
+  const db = createD1Adapter();
+  const unconfiguredEnv = { DB: db };
+  const unconfiguredRes = await worker.fetch(req('auth/forgot/send-otp', 'POST', { identifier: 'user@gmail.com' }), unconfiguredEnv);
+  assert.equal(unconfiguredRes.status, 503);
+
+  let sentPayload = null;
+  global.fetch = async (url, init) => {
+    sentPayload = { url: String(url), body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+  };
+
+  const env = { DB: db, RESEND_API_KEY: 're_test', RESET_FROM_EMAIL: 'DevBytix <no-reply@devbytix.app>' };
+  const signup = await worker.fetch(req('auth/signup', 'POST', { username: 'otp_user', email: 'otpuser@gmail.com', password: 'oldPassword1' }), env);
+  assert.equal(signup.status, 201);
+  const oldCookie = cookieFrom(signup);
+
+  // Send OTP via registered Gmail
+  const sendRes = await worker.fetch(req('auth/forgot/send-otp', 'POST', { identifier: 'otpuser@gmail.com' }), env);
+  assert.equal(sendRes.status, 200);
+  assert.equal(sentPayload?.url, 'https://api.resend.com/emails');
+  assert.deepEqual(sentPayload?.body?.to, ['otpuser@gmail.com']);
+  const otpMatch = sentPayload.body.text.match(/\b(\d{6})\b/);
+  assert.ok(otpMatch);
+  const otp = otpMatch[1];
+
+  // Ensure OTP is hashed in D1 (not plaintext)
+  const otpDbRow = db.sqlite.prepare('SELECT otp_hash FROM dsa_password_otps LIMIT 1').get();
+  assert.ok(otpDbRow?.otp_hash);
+  assert.notEqual(otpDbRow.otp_hash, otp);
+
+  // Wrong OTP rejected and verified OTP yields resetToken
+  const wrongOtp = otp === '000000' ? '111111' : '000000';
+  const badVerify = await worker.fetch(req('auth/forgot/verify-otp', 'POST', { identifier: 'otpuser@gmail.com', otp: wrongOtp }), env);
+  assert.equal(badVerify.status, 400);
+
+  const okVerify = await worker.fetch(req('auth/forgot/verify-otp', 'POST', { identifier: 'otpuser@gmail.com', otp }), env);
+  assert.equal(okVerify.status, 200);
+  const verifyBody = await okVerify.json();
+  assert.equal(verifyBody.ok, true);
+  assert.ok(verifyBody.resetToken);
+
+  // Cannot reuse OTP after verification
+  const reuseVerify = await worker.fetch(req('auth/forgot/verify-otp', 'POST', { identifier: 'otpuser@gmail.com', otp }), env);
+  assert.equal(reuseVerify.status, 400);
+
+  // Reset password using resetToken -> invalidates old session, signs in user
+  const resetRes = await worker.fetch(req('auth/forgot/reset-password', 'POST', { resetToken: verifyBody.resetToken, password: 'newPassword2' }), env);
+  assert.equal(resetRes.status, 200);
+  const afterResetCookie = cookieFrom(resetRes);
+  assert.ok(afterResetCookie?.startsWith('dsa_session='));
+
+  // Old session invalidated, old password rejected, new password works
+  assert.equal((await (await worker.fetch(req('auth/session', 'GET', undefined, oldCookie), env)).json()).user, null);
+  assert.equal((await worker.fetch(req('auth/signin', 'POST', { identifier: 'otp_user', password: 'oldPassword1' }), env)).status, 401);
+  assert.equal((await worker.fetch(req('auth/signin', 'POST', { identifier: 'otp_user', password: 'newPassword2' }), env)).status, 200);
+
+  // Profile Change Password: requires auth, verifies currentPassword, rotates session
+  assert.equal((await worker.fetch(req('auth/change-password', 'POST', { currentPassword: 'newPassword2', newPassword: 'thirdPassword3' }), env)).status, 401);
+  assert.equal((await worker.fetch(req('auth/change-password', 'POST', { currentPassword: 'wrongPassword', newPassword: 'thirdPassword3' }, afterResetCookie), env)).status, 401);
+  assert.equal((await worker.fetch(req('auth/change-password', 'POST', { currentPassword: 'newPassword2', newPassword: 'newPassword2' }, afterResetCookie), env)).status, 400);
+
+  const cpwRes = await worker.fetch(req('auth/change-password', 'POST', { currentPassword: 'newPassword2', newPassword: 'thirdPassword3' }, afterResetCookie), env);
+  assert.equal(cpwRes.status, 200);
+  const cpwCookie = cookieFrom(cpwRes);
+  assert.ok(cpwCookie?.startsWith('dsa_session='));
+  assert.equal((await (await worker.fetch(req('auth/session', 'GET', undefined, afterResetCookie), env)).json()).user, null);
+  assert.equal((await (await worker.fetch(req('auth/session', 'GET', undefined, cpwCookie), env)).json()).user.username, 'otp_user');
+  assert.equal((await worker.fetch(req('auth/signin', 'POST', { identifier: 'otpuser@gmail.com', password: 'thirdPassword3' }), env)).status, 200);
 });
